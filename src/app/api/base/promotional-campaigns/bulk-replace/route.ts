@@ -97,16 +97,6 @@ function asNullableText(value: string | null | undefined): string | null {
   return value ? value : null;
 }
 
-function mergeText(current: string | null, incoming: string | null): string | null {
-  if (!incoming) return current;
-  return incoming;
-}
-
-function mergeNumber(current: number | null, incoming: number | null): number | null {
-  if (incoming === null || incoming === undefined) return current;
-  return incoming;
-}
-
 function normalizePayloadRow(payload: BulkCampaignPayload, campaignCode: string, campaignDescription: string): NormalizedCampaignRow {
   return {
     campaignCode,
@@ -137,36 +127,6 @@ function normalizePayloadRow(payload: BulkCampaignPayload, campaignCode: string,
   };
 }
 
-function mergeCampaignRows(current: NormalizedCampaignRow, incoming: NormalizedCampaignRow): NormalizedCampaignRow {
-  return {
-    campaignCode: current.campaignCode,
-    campaignDescription: incoming.campaignDescription || current.campaignDescription,
-    active: incoming.active,
-    customerDocInitial: mergeText(current.customerDocInitial, incoming.customerDocInitial),
-    customerDocFinal: mergeText(current.customerDocFinal, incoming.customerDocFinal),
-    representativeDocInitial: mergeText(current.representativeDocInitial, incoming.representativeDocInitial),
-    representativeDocFinal: mergeText(current.representativeDocFinal, incoming.representativeDocFinal),
-    orderTypeCodeInitial: mergeText(current.orderTypeCodeInitial, incoming.orderTypeCodeInitial),
-    orderTypeCodeFinal: mergeText(current.orderTypeCodeFinal, incoming.orderTypeCodeFinal),
-    priceTableCodeInitial: mergeText(current.priceTableCodeInitial, incoming.priceTableCodeInitial),
-    priceTableCodeFinal: mergeText(current.priceTableCodeFinal, incoming.priceTableCodeFinal),
-    commercialFamilyCodeInitial: mergeText(current.commercialFamilyCodeInitial, incoming.commercialFamilyCodeInitial),
-    commercialFamilyCodeFinal: mergeText(current.commercialFamilyCodeFinal, incoming.commercialFamilyCodeFinal),
-    itemCodeInitial: mergeText(current.itemCodeInitial, incoming.itemCodeInitial),
-    itemCodeFinal: mergeText(current.itemCodeFinal, incoming.itemCodeFinal),
-    paymentConditionCodeInitial: mergeText(current.paymentConditionCodeInitial, incoming.paymentConditionCodeInitial),
-    paymentConditionCodeFinal: mergeText(current.paymentConditionCodeFinal, incoming.paymentConditionCodeFinal),
-    quantityInitial: mergeNumber(current.quantityInitial, incoming.quantityInitial),
-    quantityFinal: mergeNumber(current.quantityFinal, incoming.quantityFinal),
-    valueInitial: mergeNumber(current.valueInitial, incoming.valueInitial),
-    valueFinal: mergeNumber(current.valueFinal, incoming.valueFinal),
-    weightInitial: mergeNumber(current.weightInitial, incoming.weightInitial),
-    weightFinal: mergeNumber(current.weightFinal, incoming.weightFinal),
-    discountType: incoming.discountType,
-    discountTypeValue: incoming.discountTypeValue,
-  };
-}
-
 export async function POST(request: Request) {
   try {
     await ensurePromotionalCampaignTable();
@@ -177,7 +137,7 @@ export async function POST(request: Request) {
     }
 
     const campaigns = body.campaigns as BulkCampaignPayload[];
-    const normalizedRows = new Map<string, NormalizedCampaignRow>();
+    const rows: NormalizedCampaignRow[] = [];
 
     for (const payload of campaigns) {
       const campaignCode = parseCampaignCode(payload);
@@ -190,12 +150,8 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: `campaignDescription/descCampanha é obrigatório para a campanha ${campaignCode}` }, { status: 400 });
       }
 
-      const incomingRow = normalizePayloadRow(payload, campaignCode, campaignDescription);
-      const existingRow = normalizedRows.get(campaignCode);
-      normalizedRows.set(campaignCode, existingRow ? mergeCampaignRows(existingRow, incomingRow) : incomingRow);
+      rows.push(normalizePayloadRow(payload, campaignCode, campaignDescription));
     }
-
-    const rows = Array.from(normalizedRows.values());
 
     await prisma.$transaction(async (tx) => {
       await tx.promotionalCampaign.deleteMany({});

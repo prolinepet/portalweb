@@ -32,6 +32,7 @@ type CampaignOrder = {
 };
 
 type CampaignRow = {
+  id?: number;
   campaignCode: string;
   campaignDescription: string;
   active: boolean;
@@ -188,6 +189,108 @@ function computeEligibleQuantity(item: CampaignOrderItem): number {
   return Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
 }
 
+function isOpenEndedTextRange(initialRaw: unknown, finalRaw: unknown): boolean {
+  const initial = normalizeText(initialRaw);
+  const final = normalizeText(finalRaw);
+  return !initial && !!final && /^Z+$/.test(final);
+}
+
+function hasItemLevelRestriction(campaign: CampaignRow): boolean {
+  return Boolean(
+    (!isOpenEndedTextRange(campaign.priceTableCodeInitial, campaign.priceTableCodeFinal) &&
+      (normalizeText(campaign.priceTableCodeInitial) || normalizeText(campaign.priceTableCodeFinal))) ||
+      (!isOpenEndedTextRange(campaign.commercialFamilyCodeInitial, campaign.commercialFamilyCodeFinal) &&
+        (normalizeText(campaign.commercialFamilyCodeInitial) || normalizeText(campaign.commercialFamilyCodeFinal))) ||
+      (!isOpenEndedTextRange(campaign.itemCodeInitial, campaign.itemCodeFinal) &&
+        (normalizeText(campaign.itemCodeInitial) || normalizeText(campaign.itemCodeFinal))),
+  );
+}
+
+function matchesHeaderFilters(campaign: CampaignRow, order: {
+  customerDoc: string;
+  representativeDoc: string;
+  orderTypeCode: string;
+  paymentConditionCode: string;
+}): boolean {
+  return (
+    isWithinRange(order.customerDoc, campaign.customerDocInitial, campaign.customerDocFinal, "digits") &&
+    isWithinRange(order.representativeDoc, campaign.representativeDocInitial, campaign.representativeDocFinal, "digits") &&
+    isWithinRange(order.orderTypeCode, campaign.orderTypeCodeInitial, campaign.orderTypeCodeFinal, "mixed") &&
+    isWithinRange(order.paymentConditionCode, campaign.paymentConditionCodeInitial, campaign.paymentConditionCodeFinal, "mixed")
+  );
+}
+
+function matchesItemFilters(
+  campaign: CampaignRow,
+  priceTableCode: string,
+  commercialFamilyCode: string,
+  itemCode: string,
+): boolean {
+  return (
+    isWithinRange(priceTableCode, campaign.priceTableCodeInitial, campaign.priceTableCodeFinal, "mixed") &&
+    isWithinRange(commercialFamilyCode, campaign.commercialFamilyCodeInitial, campaign.commercialFamilyCodeFinal, "mixed") &&
+    isWithinRange(itemCode, campaign.itemCodeInitial, campaign.itemCodeFinal, "mixed")
+  );
+}
+
+function pickCampaignConfig(rows: CampaignRow[]): CampaignRow | null {
+  if (!rows.length) return null;
+
+  return rows.reduce<CampaignRow>((acc, row) => ({
+    ...acc,
+    campaignDescription: String(acc.campaignDescription || row.campaignDescription || "").trim(),
+    active: Boolean(acc.active && row.active),
+    customerDocInitial: acc.customerDocInitial ?? row.customerDocInitial ?? null,
+    customerDocFinal: acc.customerDocFinal ?? row.customerDocFinal ?? null,
+    representativeDocInitial: acc.representativeDocInitial ?? row.representativeDocInitial ?? null,
+    representativeDocFinal: acc.representativeDocFinal ?? row.representativeDocFinal ?? null,
+    orderTypeCodeInitial: acc.orderTypeCodeInitial ?? row.orderTypeCodeInitial ?? null,
+    orderTypeCodeFinal: acc.orderTypeCodeFinal ?? row.orderTypeCodeFinal ?? null,
+    priceTableCodeInitial: acc.priceTableCodeInitial ?? row.priceTableCodeInitial ?? null,
+    priceTableCodeFinal: acc.priceTableCodeFinal ?? row.priceTableCodeFinal ?? null,
+    commercialFamilyCodeInitial: acc.commercialFamilyCodeInitial ?? row.commercialFamilyCodeInitial ?? null,
+    commercialFamilyCodeFinal: acc.commercialFamilyCodeFinal ?? row.commercialFamilyCodeFinal ?? null,
+    itemCodeInitial: acc.itemCodeInitial ?? row.itemCodeInitial ?? null,
+    itemCodeFinal: acc.itemCodeFinal ?? row.itemCodeFinal ?? null,
+    paymentConditionCodeInitial: acc.paymentConditionCodeInitial ?? row.paymentConditionCodeInitial ?? null,
+    paymentConditionCodeFinal: acc.paymentConditionCodeFinal ?? row.paymentConditionCodeFinal ?? null,
+    quantityInitial: acc.quantityInitial ?? row.quantityInitial ?? null,
+    quantityFinal: acc.quantityFinal ?? row.quantityFinal ?? null,
+    valueInitial: acc.valueInitial ?? row.valueInitial ?? null,
+    valueFinal: acc.valueFinal ?? row.valueFinal ?? null,
+    weightInitial: acc.weightInitial ?? row.weightInitial ?? null,
+    weightFinal: acc.weightFinal ?? row.weightFinal ?? null,
+    discountType: Number(acc.discountType ?? row.discountType ?? 1),
+    discountTypeValue: Number(acc.discountTypeValue ?? row.discountTypeValue ?? 0),
+  }), {
+    ...rows[0],
+    campaignDescription: String(rows[0]?.campaignDescription ?? "").trim(),
+    active: Boolean(rows[0]?.active),
+    customerDocInitial: rows[0]?.customerDocInitial ?? null,
+    customerDocFinal: rows[0]?.customerDocFinal ?? null,
+    representativeDocInitial: rows[0]?.representativeDocInitial ?? null,
+    representativeDocFinal: rows[0]?.representativeDocFinal ?? null,
+    orderTypeCodeInitial: rows[0]?.orderTypeCodeInitial ?? null,
+    orderTypeCodeFinal: rows[0]?.orderTypeCodeFinal ?? null,
+    priceTableCodeInitial: rows[0]?.priceTableCodeInitial ?? null,
+    priceTableCodeFinal: rows[0]?.priceTableCodeFinal ?? null,
+    commercialFamilyCodeInitial: rows[0]?.commercialFamilyCodeInitial ?? null,
+    commercialFamilyCodeFinal: rows[0]?.commercialFamilyCodeFinal ?? null,
+    itemCodeInitial: rows[0]?.itemCodeInitial ?? null,
+    itemCodeFinal: rows[0]?.itemCodeFinal ?? null,
+    paymentConditionCodeInitial: rows[0]?.paymentConditionCodeInitial ?? null,
+    paymentConditionCodeFinal: rows[0]?.paymentConditionCodeFinal ?? null,
+    quantityInitial: rows[0]?.quantityInitial ?? null,
+    quantityFinal: rows[0]?.quantityFinal ?? null,
+    valueInitial: rows[0]?.valueInitial ?? null,
+    valueFinal: rows[0]?.valueFinal ?? null,
+    weightInitial: rows[0]?.weightInitial ?? null,
+    weightFinal: rows[0]?.weightFinal ?? null,
+    discountType: Number(rows[0]?.discountType ?? 1),
+    discountTypeValue: Number(rows[0]?.discountTypeValue ?? 0),
+  });
+}
+
 async function resolvePriceTableCodesByInventoryItem(
   clientId: number | null | undefined,
   orderTypeId: number | null | undefined,
@@ -298,7 +401,7 @@ export async function ensurePromotionalCampaignTable(): Promise<void> {
       \`createdAt\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
       \`updatedAt\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
       PRIMARY KEY (\`id\`),
-      UNIQUE KEY \`promotionalcampaign_campaignCode_key\` (\`campaignCode\`),
+      KEY \`promotionalcampaign_campaignCode_idx\` (\`campaignCode\`),
       KEY \`promotionalcampaign_active_idx\` (\`active\`),
       KEY \`promotionalcampaign_description_idx\` (\`campaignDescription\`)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -307,6 +410,14 @@ export async function ensurePromotionalCampaignTable(): Promise<void> {
     ALTER TABLE \`promotionalcampaign\`
       ADD COLUMN IF NOT EXISTS \`quantityInitial\` INT NULL AFTER \`paymentConditionCodeFinal\`,
       ADD COLUMN IF NOT EXISTS \`quantityFinal\` INT NULL AFTER \`quantityInitial\`
+  `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE \`promotionalcampaign\`
+      DROP INDEX IF EXISTS \`promotionalcampaign_campaignCode_key\`
+  `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE \`promotionalcampaign\`
+      ADD INDEX IF NOT EXISTS \`promotionalcampaign_campaignCode_idx\` (\`campaignCode\`)
   `);
   g.__promotionalCampaignTableEnsured = true;
 }
@@ -330,17 +441,29 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
   const paymentConditionCode = extractPaymentConditionCode(order.paymentTerms);
   const priceTableCodesByInventoryItem = await resolvePriceTableCodesByInventoryItem(order.clientId, order.orderTypeId, items);
 
+  const campaignsByCode = new Map<string, CampaignRow[]>();
+  for (const campaign of campaigns) {
+    const code = String(campaign.campaignCode ?? "").trim();
+    if (!code) continue;
+    const group = campaignsByCode.get(code) ?? [];
+    group.push(campaign);
+    campaignsByCode.set(code, group);
+  }
+
   let bestCampaign: PromotionalCampaignResult | null = null;
 
-  for (const campaign of campaigns) {
-    if (
-      !isWithinRange(customerDoc, campaign.customerDocInitial, campaign.customerDocFinal, "digits") ||
-      !isWithinRange(representativeDoc, campaign.representativeDocInitial, campaign.representativeDocFinal, "digits") ||
-      !isWithinRange(orderTypeCode, campaign.orderTypeCodeInitial, campaign.orderTypeCodeFinal, "mixed") ||
-      !isWithinRange(paymentConditionCode, campaign.paymentConditionCodeInitial, campaign.paymentConditionCodeFinal, "mixed")
-    ) {
-      continue;
-    }
+  for (const [campaignCode, group] of campaignsByCode.entries()) {
+    const itemRows = group.filter((row) => hasItemLevelRestriction(row));
+    const campaignHeaderRows = group.filter((row) => !hasItemLevelRestriction(row));
+    const rowsForHeader = campaignHeaderRows.length ? campaignHeaderRows : group;
+    const headerRows = rowsForHeader.filter((row) =>
+      matchesHeaderFilters(row, { customerDoc, representativeDoc, orderTypeCode, paymentConditionCode }),
+    );
+    if (!headerRows.length) continue;
+
+    const rowsForItems = itemRows.length ? itemRows : headerRows;
+    const config = pickCampaignConfig(campaignHeaderRows.length ? campaignHeaderRows : group) ?? pickCampaignConfig(group);
+    if (!config) continue;
 
     const eligibleItems = items.filter((item) => {
       const inventoryItemId = Number(item.inventoryItem?.id ?? 0);
@@ -349,11 +472,7 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
         String(item.inventoryItem?.commercialFamily?.erpCode ?? item.inventoryItem?.commercialFamilyId ?? "").trim();
       const itemCode = String(item.sku ?? "").trim();
 
-      return (
-        isWithinRange(priceTableCode, campaign.priceTableCodeInitial, campaign.priceTableCodeFinal, "mixed") &&
-        isWithinRange(commercialFamilyCode, campaign.commercialFamilyCodeInitial, campaign.commercialFamilyCodeFinal, "mixed") &&
-        isWithinRange(itemCode, campaign.itemCodeInitial, campaign.itemCodeFinal, "mixed")
-      );
+      return rowsForItems.some((row) => matchesItemFilters(row, priceTableCode, commercialFamilyCode, itemCode));
     });
 
     if (!eligibleItems.length) continue;
@@ -363,27 +482,27 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
     const eligibleWeight = eligibleItems.reduce((sum, item) => sum + computeWeightKg(item), 0);
 
     if (
-      !isWithinRange(eligibleQuantity, campaign.quantityInitial, campaign.quantityFinal, "mixed") ||
-      !isWithinRange(eligibleValue, campaign.valueInitial, campaign.valueFinal, "mixed") ||
-      !isWithinRange(eligibleWeight, campaign.weightInitial, campaign.weightFinal, "mixed")
+      !isWithinRange(eligibleQuantity, config.quantityInitial, config.quantityFinal, "mixed") ||
+      !isWithinRange(eligibleValue, config.valueInitial, config.valueFinal, "mixed") ||
+      !isWithinRange(eligibleWeight, config.weightInitial, config.weightFinal, "mixed")
     ) {
       continue;
     }
 
     const bonusValue =
-      Number(campaign.discountType) === 1
-        ? eligibleValue * (Number(campaign.discountTypeValue ?? 0) / 100)
-        : Number(campaign.discountTypeValue ?? 0);
+      Number(config.discountType) === 1
+        ? eligibleValue * (Number(config.discountTypeValue ?? 0) / 100)
+        : Number(config.discountTypeValue ?? 0);
 
     const candidate: PromotionalCampaignResult = {
-      campaignCode: String(campaign.campaignCode ?? "").trim(),
-      campaignDescription: String(campaign.campaignDescription ?? "").trim(),
+      campaignCode,
+      campaignDescription: String(config.campaignDescription ?? "").trim(),
       eligibleQuantity,
       bonusValue,
       eligibleValue,
       eligibleWeight,
-      discountType: Number(campaign.discountType ?? 0),
-      discountTypeValue: Number(campaign.discountTypeValue ?? 0),
+      discountType: Number(config.discountType ?? 0),
+      discountTypeValue: Number(config.discountTypeValue ?? 0),
     };
 
     if (

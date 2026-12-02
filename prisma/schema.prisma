@@ -547,7 +547,7 @@ model SalesOrderItem {
 
 model PromotionalCampaign {
   id                          Int      @id @default(autoincrement())
-  campaignCode                String   @unique @db.VarChar(30)
+  campaignCode                String   @db.VarChar(30)
   campaignDescription         String   @db.VarChar(120)
   active                      Boolean  @default(true)
   customerDocInitial          String?  @db.VarChar(20)
@@ -575,6 +575,7 @@ model PromotionalCampaign {
   createdAt                   DateTime @default(now())
   updatedAt                   DateTime @updatedAt
 
+  @@index([campaignCode])
   @@index([active])
   @@index([campaignDescription])
   @@map("promotionalcampaign")
