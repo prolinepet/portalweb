@@ -351,8 +351,8 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
 
   for (const [campaignCode, group] of campaignsByCode) {
     if (
-      !buildRangeFilter(group, "customerDoc", "digits", /^9{15}$/)(customerDoc) ||
-      !buildRangeFilter(group, "representativeDoc", "digits", /^9{15}$/)(representativeDoc) ||
+      !buildRangeFilter(group, "customerDoc", "digits", /^9{15}$/, "required")(customerDoc) ||
+      !buildRangeFilter(group, "representativeDoc", "digits", /^9{15}$/, "required")(representativeDoc) ||
       !buildRangeFilter(group, "orderTypeCode", "mixed", /^999$/, "required")(orderTypeCode) ||
       !buildRangeFilter(group, "paymentConditionCode", "mixed", /^99999$/, "required")(paymentConditionCode)
     ) {
