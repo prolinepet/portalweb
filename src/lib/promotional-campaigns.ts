@@ -147,8 +147,7 @@ function isWithinRange(candidateRaw: string | number, initialRaw: string, finalR
 function extractPaymentConditionCode(paymentTerms: string | null | undefined): string {
   const raw = String(paymentTerms ?? "").trim();
   const match = raw.match(/\[(\d+)\]/);
-  if (match?.[1]) return match[1];
-  return normalizeText(raw);
+  return match?.[1] ?? (/^\d+$/.test(raw) ? raw : "");
 }
 
 function computeWeightKg(item: CampaignOrderItem): number {
@@ -197,6 +196,7 @@ function buildRangeFilter(
   field: CampaignRangeField,
   mode: "digits" | "mixed",
   defaultUpperBound: RegExp,
+  requirement: "required" | "optional" = "optional",
 ) {
   const ranges = rows.map((row) => ({
     initial: normalizeText(row[`${field}Initial`]),
@@ -207,7 +207,7 @@ function buildRangeFilter(
     initial || (final && !defaultUpperBound.test(final)),
   );
   return (candidate: string | number) =>
-    !configuredRanges.length ||
+    (!configuredRanges.length && requirement === "optional") ||
     configuredRanges.some(({ initial, final }) => isWithinRange(candidate, initial, final, mode));
 }
 
@@ -235,54 +235,31 @@ async function resolvePriceTableCodesByInventoryItem(
     }),
     prisma.orderTypePriceTable.findMany({
       where: { orderTypeId: Math.trunc(orderTypeId) },
+      orderBy: { priceTable: { descricao: "asc" } },
       select: { priceTableId: true },
     }),
   ]);
 
   const clientPriceTableIds = new Set(clientLinks.map((row) => Number(row.priceTableId)));
-  const allowedPriceTableIds = Array.from(
-    new Set(typeLinks.map((row) => Number(row.priceTableId)).filter((id) => clientPriceTableIds.has(id))),
-  ).filter((id) => Number.isFinite(id) && id > 0);
-
-  if (!allowedPriceTableIds.length) return out;
+  // Use the same primary table as the order's item catalog.
+  const primaryPriceTable = typeLinks.find(({ priceTableId }) => clientPriceTableIds.has(priceTableId));
+  if (!primaryPriceTable) return out;
 
   const rows = await prisma.priceTableItem.findMany({
     where: {
-      priceTableId: { in: allowedPriceTableIds },
+      priceTableId: primaryPriceTable.priceTableId,
       inventoryItemId: { in: inventoryItemIds.map((id) => Math.trunc(id)) },
       priceTable: { situacao: 1 },
     },
     select: {
       inventoryItemId: true,
-      priceTableId: true,
-      unitPrice: true,
       priceTable: { select: { nrtabpre: true } },
     },
   });
 
-  const bestByInventoryItem = new Map<number, { unitPrice: number; priceTableId: number; priceTableCode: string }>();
-  for (const row of rows) {
-    const inventoryItemId = Number(row.inventoryItemId ?? 0);
-    const unitPrice = Number(row.unitPrice ?? 0);
-    const priceTableId = Number(row.priceTableId ?? 0);
-    const priceTableCode = String(row.priceTable?.nrtabpre ?? "").trim();
-    if (!inventoryItemId || !priceTableCode) continue;
-
-    const existing = bestByInventoryItem.get(inventoryItemId);
-    if (!existing) {
-      bestByInventoryItem.set(inventoryItemId, { unitPrice, priceTableId, priceTableCode });
-      continue;
-    }
-
-    const shouldReplace =
-      unitPrice < existing.unitPrice || (unitPrice === existing.unitPrice && priceTableId < existing.priceTableId);
-    if (shouldReplace) {
-      bestByInventoryItem.set(inventoryItemId, { unitPrice, priceTableId, priceTableCode });
-    }
-  }
-
-  for (const [inventoryItemId, row] of bestByInventoryItem.entries()) {
-    out.set(inventoryItemId, row.priceTableCode);
+  for (const { inventoryItemId, priceTable } of rows) {
+    const code = priceTable.nrtabpre.trim();
+    if (code) out.set(inventoryItemId, code);
   }
   return out;
 }
@@ -357,7 +334,7 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
 
   const customerDoc = normalizeDigits(order.customerDoc);
   const representativeDoc = normalizeDigits(order.createdBy?.doc);
-  const orderTypeCode = String(order.orderType?.codtipoped ?? order.orderTypeId ?? "").trim();
+  const orderTypeCode = String(order.orderType?.codtipoped ?? "").trim();
   const paymentConditionCode = extractPaymentConditionCode(order.paymentTerms);
   const priceTableCodesByInventoryItem = await resolvePriceTableCodesByInventoryItem(order.clientId, order.orderTypeId, items);
 
@@ -376,13 +353,13 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
     if (
       !buildRangeFilter(group, "customerDoc", "digits", /^9{15}$/)(customerDoc) ||
       !buildRangeFilter(group, "representativeDoc", "digits", /^9{15}$/)(representativeDoc) ||
-      !buildRangeFilter(group, "orderTypeCode", "mixed", /^999$/)(orderTypeCode) ||
-      !buildRangeFilter(group, "paymentConditionCode", "mixed", /^99999$/)(paymentConditionCode)
+      !buildRangeFilter(group, "orderTypeCode", "mixed", /^999$/, "required")(orderTypeCode) ||
+      !buildRangeFilter(group, "paymentConditionCode", "mixed", /^99999$/, "required")(paymentConditionCode)
     ) {
       continue;
     }
 
-    const matchesPriceTable = buildRangeFilter(group, "priceTableCode", "mixed", /^Z+$/);
+    const matchesPriceTable = buildRangeFilter(group, "priceTableCode", "mixed", /^Z+$/, "required");
     const matchesCommercialFamily = buildRangeFilter(group, "commercialFamilyCode", "mixed", /^Z+$/);
     const matchesItemCode = buildRangeFilter(group, "itemCode", "mixed", /^Z+$/);
     const eligibleItems = items.filter((item) => {
