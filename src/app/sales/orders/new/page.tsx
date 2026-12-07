@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { duplicateOrderItemMessage, hasDuplicateOrderItems, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
 
 type InventoryItem = {
   id: number;
@@ -621,6 +622,12 @@ function NewSalesOrderContent() {
   }, [addingItems, order.customerId, order.orderTypeId, searchClientItems]);
 
   const addItemToOrder = async (invItem: InventoryItem) => {
+    const identity = { inventoryItem: invItem };
+    if (hasOrderItem(order.items || [], identity)) {
+      alert(duplicateOrderItemMessage);
+      return;
+    }
+
     let histDiscountPct = 0;
     let histDiscountValue = 0;
     if (searchHistItemDiscount && order.customerId) {
@@ -650,6 +657,7 @@ function NewSalesOrderContent() {
     
     setOrder(prev => {
       const currentItems = prev.items || [];
+      if (hasOrderItem(currentItems, identity)) return prev;
       return {
         ...prev,
         items: [...currentItems, newItem]
@@ -679,6 +687,10 @@ function NewSalesOrderContent() {
   const saveOrder = async () => {
     if (!order.customerName) {
       alert('Informe o nome do cliente');
+      return;
+    }
+    if (hasDuplicateOrderItems(order.items || [])) {
+      alert('Há itens duplicados no pedido. Ajuste as quantidades e remova as linhas repetidas antes de salvar.');
       return;
     }
     

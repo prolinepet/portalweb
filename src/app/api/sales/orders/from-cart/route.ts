@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
+import { duplicateOrderItemMessage, hasDuplicateOrderItems } from '../../../../../lib/sales-order-item-duplicates';
 
 const SALES_ORDER_CODE_PREFIX = 'PV';
 const SALES_ORDER_CODE_WIDTH = 6;
@@ -92,6 +93,10 @@ export async function POST(request: Request) {
         grammage: it.inventoryItem.grammage,
       };
     });
+
+    if (hasDuplicateOrderItems(normalizedItems)) {
+      return NextResponse.json({ error: duplicateOrderItemMessage }, { status: 409 });
+    }
 
     const subtotal = normalizedItems.reduce((acc, i) => acc + i.quantity * i.unitPrice, 0);
     const discountTotal = 0;

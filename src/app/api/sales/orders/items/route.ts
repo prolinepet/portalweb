@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
+import { duplicateOrderItemMessage, hasOrderItem } from '../../../../../lib/sales-order-item-duplicates';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
   const g = global as any;
@@ -66,6 +67,7 @@ export async function POST(request: Request) {
       const invItem = await prisma.inventoryItem.findUnique({
         where: { id: payload.inventoryItemId },
         select: {
+          sku: true,
           width: true,
           length: true,
           grammage: true,
@@ -74,6 +76,7 @@ export async function POST(request: Request) {
         },
       });
       if (invItem) {
+        payload.sku ??= invItem.sku;
         if (payload.width === undefined) payload.width = invItem.width;
         if (payload.length === undefined) payload.length = invItem.length;
         if (payload.grammage === undefined) payload.grammage = invItem.grammage;
@@ -89,6 +92,16 @@ export async function POST(request: Request) {
     payload.lineTotal = Math.max(0, base - lineDiscount);
 
     const created = await prisma.$transaction(async (tx) => {
+      // Serialize additions to the same order so simultaneous requests cannot both pass validation.
+      await tx.$queryRaw`SELECT id FROM salesorder WHERE id = ${orderId} FOR UPDATE`;
+      const existingItems = await tx.salesOrderItem.findMany({
+        where: { orderId },
+        include: { inventoryItem: { select: { id: true, sku: true } } },
+      });
+      if (hasOrderItem(existingItems, { inventoryItemId: payload.inventoryItemId, sku: payload.sku })) {
+        return null;
+      }
+
       const item = await tx.salesOrderItem.create({
         data: {
           orderId,
@@ -109,7 +122,7 @@ export async function POST(request: Request) {
         },
       });
 
-      const remainingItems = await tx.salesOrderItem.findMany({ where: { orderId } });
+      const remainingItems = [...existingItems, item];
       const invIds = remainingItems
         .map((it) => (it.inventoryItemId ? Number(it.inventoryItemId) : null))
         .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0);
@@ -164,6 +177,7 @@ export async function POST(request: Request) {
       return item;
     });
 
+    if (!created) return NextResponse.json({ error: duplicateOrderItemMessage }, { status: 409 });
     return NextResponse.json(created, { status: 201 });
   } catch (err: any) {
     return NextResponse.json({ error: String(err?.message || err) }, { status: 500 });

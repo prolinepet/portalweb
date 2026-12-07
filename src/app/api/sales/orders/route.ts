@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/auth';
+import { duplicateOrderItemMessage, hasDuplicateOrderItems } from '../../../../lib/sales-order-item-duplicates';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -423,6 +424,9 @@ export async function POST(request: Request) {
       if (normalizedItems.length === 0) {
         return NextResponse.json({ error: 'Nenhum item atingiu a quantidade mínima com o percentual informado' }, { status: 400 });
       }
+      if (hasDuplicateOrderItems(normalizedItems)) {
+        return NextResponse.json({ error: duplicateOrderItemMessage }, { status: 409 });
+      }
 
       const subtotal = normalizedItems.reduce((acc: number, i: any) => {
         const invInfo = i.inventoryItemId ? invMap.get(i.inventoryItemId) : undefined;
@@ -682,17 +686,18 @@ export async function POST(request: Request) {
     const invIds = rawItems
       .map((it: any) => Number(it?.inventoryItemId))
       .filter((n: any) => Number.isFinite(n) && n > 0);
-    const invMap = new Map<number, { priceBy?: string | null; unitWeightKg?: number | null }>();
+    const invMap = new Map<number, { sku: string | null; priceBy?: string | null; unitWeightKg?: number | null }>();
     if (invIds.length > 0) {
       const unique = Array.from(new Set(invIds));
       const invItems = await prisma.inventoryItem.findMany({
         where: { id: { in: unique } },
-        select: { id: true, unitWeightKg: true, commercialFamily: { select: { priceBy: true } } },
+        select: { id: true, sku: true, unitWeightKg: true, commercialFamily: { select: { priceBy: true } } },
       });
       for (const it of invItems) {
         const id = Number(it.id);
         if (!Number.isFinite(id) || id <= 0) continue;
         invMap.set(id, {
+          sku: it.sku,
           priceBy: it.commercialFamily?.priceBy != null ? String(it.commercialFamily.priceBy) : null,
           unitWeightKg: it.unitWeightKg != null ? Number(it.unitWeightKg) : null,
         });
@@ -725,7 +730,7 @@ export async function POST(request: Request) {
       const lineTotal = Math.max(0, base - lineDiscount);
       return {
         inventoryItemId,
-        sku: it.sku || undefined,
+        sku: String(it.sku ?? '').trim() || invInfo?.sku || undefined,
         name: String(it.name || it.productName || 'Produto'),
         quantity: qty,
         unit: it.unit || undefined,
@@ -746,6 +751,9 @@ export async function POST(request: Request) {
         lineTotal,
       };
     });
+    if (hasDuplicateOrderItems(normalizedItems)) {
+      return NextResponse.json({ error: duplicateOrderItemMessage }, { status: 409 });
+    }
     const subtotal = normalizedItems.reduce((acc: number, i: any) => {
       const invInfo = i.inventoryItemId ? invMap.get(i.inventoryItemId) : undefined;
       const priceBy = invInfo?.priceBy ?? null;

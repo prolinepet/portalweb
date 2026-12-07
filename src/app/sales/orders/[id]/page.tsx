@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { duplicateOrderItemMessage, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
 import { SalesOrderItemCard, SalesOrderItemRow, supportsSheetDims, supportsCoreDims } from "../components/SalesOrderItemRow";
 
 type InventoryItem = {
@@ -758,6 +759,10 @@ export default function SalesOrderMaintenancePage() {
 
   const addItemToOrder = async (item: InventoryItem) => {
     if (!order) return;
+    if (hasOrderItem(order.items || [], { inventoryItem: item })) {
+      alert(duplicateOrderItemMessage);
+      return;
+    }
     try {
       let histDiscountPct = 0;
       let histDiscountValue = 0;
@@ -797,6 +802,7 @@ export default function SalesOrderMaintenancePage() {
         body: JSON.stringify(payload)
       });
       
+      if (res.status === 409) throw new Error(duplicateOrderItemMessage);
       if (!res.ok) throw new Error('Falha ao adicionar item');
       
       setAddingItems(false);
