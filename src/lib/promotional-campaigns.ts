@@ -191,6 +191,16 @@ type CampaignRangeField = {
   [Key in keyof CampaignRow]: Key extends `${infer Field}Initial` ? Field : never;
 }[keyof CampaignRow] & string;
 
+const selectionFields = [
+  "customerDoc",
+  "representativeDoc",
+  "orderTypeCode",
+  "priceTableCode",
+  "commercialFamilyCode",
+  "itemCode",
+  "paymentConditionCode",
+] as const;
+
 function buildRangeFilter(
   rows: CampaignRow[],
   field: CampaignRangeField,
@@ -199,13 +209,26 @@ function buildRangeFilter(
   requirement: "required" | "optional" = "optional",
 ) {
   const ranges = rows.map((row) => ({
+    row,
     initial: normalizeText(row[`${field}Initial`]),
     final: normalizeText(row[`${field}Final`]),
   }));
-  // The ERP fills unused ranges with default bounds on rows for other criteria.
-  const configuredRanges = ranges.filter(({ initial, final }) =>
+  let configuredRanges = ranges.filter(({ initial, final }) =>
     initial || (final && !defaultUpperBound.test(final)),
   );
+  if (
+    !configuredRanges.length &&
+    (field === "orderTypeCode" || field === "priceTableCode" || field === "paymentConditionCode")
+  ) {
+    // The ERP can send a broad upper bound on a row dedicated to this criterion.
+    configuredRanges = ranges.filter(({ row, final }) =>
+      defaultUpperBound.test(final) &&
+      selectionFields.every((other) =>
+        other === field ||
+        (!normalizeText(row[`${other}Initial`]) && !normalizeText(row[`${other}Final`])),
+      ),
+    );
+  }
   return (candidate: string | number) =>
     (!configuredRanges.length && requirement === "optional") ||
     configuredRanges.some(({ initial, final }) => isWithinRange(candidate, initial, final, mode));
