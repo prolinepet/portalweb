@@ -218,7 +218,10 @@ function buildRangeFilter(
   );
   if (
     !configuredRanges.length &&
-    (field === "orderTypeCode" || field === "priceTableCode" || field === "paymentConditionCode")
+    (field === "representativeDoc" ||
+      field === "orderTypeCode" ||
+      field === "priceTableCode" ||
+      field === "paymentConditionCode")
   ) {
     // The ERP can send a broad upper bound on a row dedicated to this criterion.
     configuredRanges = ranges.filter(({ row, final }) =>
