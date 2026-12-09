@@ -12,6 +12,8 @@ const ItemSchema = z.object({
   quantity: z.number(),
   unitPrice: z.number(),
   discountPct: z.number().optional().nullable(),
+  lineBase: z.number().optional(),
+  lineTotal: z.number().optional(),
   priceTable: z
     .object({
       nrtabpre: z.string().trim(),
@@ -143,15 +145,13 @@ async function buildMirrorPdf(
   const lineGap = 3;
 
   const items = Array.isArray(input.items) ? input.items : [];
-  const subtotal = items.reduce((s, it) => s + (Number(it.quantity || 0) * Number(it.unitPrice || 0)), 0);
-  const discount = items.reduce((s, it) => {
-    const qty = Number(it.quantity || 0);
-    const up = Number(it.unitPrice || 0);
-    const dp = Number(it.discountPct || 0);
-    const base = qty * up;
-    return s + base * (dp / 100);
-  }, 0);
-  const total = subtotal - discount;
+  const pricedItems = items.map(item => {
+    const base = item.lineBase ?? item.quantity * item.unitPrice;
+    return { ...item, lineBase: base, lineTotal: item.lineTotal ?? base * (1 - (item.discountPct ?? 0) / 100) };
+  });
+  const subtotal = pricedItems.reduce((sum, item) => sum + item.lineBase, 0);
+  const total = pricedItems.reduce((sum, item) => sum + item.lineTotal, 0);
+  const discount = subtotal - total;
 
   let page = pdf.addPage([pageWidth, pageHeight]);
   let y = pageHeight - margin;
@@ -315,15 +315,14 @@ async function buildMirrorPdf(
 
   const embeddedThumbs = new Map<string, any>();
 
-  for (const it of items) {
+  for (const it of pricedItems) {
     const sku = String(it.sku || '').trim() || '-';
     const name = String(it.name || '').trim() || '-';
     const unit = String(it.unit || '').trim() || '-';
     const qty = Number(it.quantity || 0);
     const unitPrice = Number(it.unitPrice || 0);
     const discPct = Number(it.discountPct || 0);
-    const lineBase = qty * unitPrice;
-    const lineTotal = lineBase - (lineBase * (discPct / 100));
+    const lineTotal = it.lineTotal;
 
     const nameLines = wrapText(font, name, smallSize, cols.find((c) => c.key === 'name')!.w - 8);
     const rowH = Math.max(34, nameLines.length * (smallSize + 2) + 10);

@@ -3,6 +3,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, Suspense } fr
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { duplicateOrderItemMessage, hasDuplicateOrderItems, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
+import { CAMPAIGN_BONUS_ORDER_TYPE, campaignDiscountCents, campaignItemValue, distributeCampaignDiscount, moneyCents } from "../../../../lib/campaign-bonus";
+import { CampaignBonusOptions, type CampaignChoice } from "../components/CampaignBonusOptions";
+import { OrderItemPicker } from "../components/OrderItemPicker";
 
 type InventoryItem = {
   id: number;
@@ -225,18 +228,18 @@ function NewSalesOrderContent() {
   const [paymentTermsLoading, setPaymentTermsLoading] = useState(false);
   const [promotionalCampaign, setPromotionalCampaign] = useState<PromotionalCampaignResult | null>(null);
   const [promotionalCampaignLoading, setPromotionalCampaignLoading] = useState(false);
+  const [selectedCampaignChoice, setSelectedCampaignChoice] = useState<{ code: string; choice: CampaignChoice } | null>(null);
+  const [campaignPreviewPayload, setCampaignPreviewPayload] = useState<object | null>(null);
   const [currentDate, setCurrentDate] = useState('');
   const [sessionEntity, setSessionEntity] = useState<{ id: number; name: string; cnpj: string } | null>(null);
   const [showFeaturesFor, setShowFeaturesFor] = useState<number | null>(null);
   const [headerCollapsed, setHeaderCollapsed] = useState(false);
   const [headerCollapsedTouched, setHeaderCollapsedTouched] = useState(false);
   const [addingItems, setAddingItems] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [searchResults, setSearchResults] = useState<InventoryItem[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
   const [totalWithTax, setTotalWithTax] = useState(0);
   const lastOrderTypeIdRef = useRef<number | null>(null);
   const nextTempItemIdRef = useRef(-1);
+  const campaignRequestId = useRef<string | null>(null);
   const [searchHistItemDiscount, setSearchHistItemDiscount] = useState(false);
   const isCpfCustomer = useMemo(() => {
     const docDigits = String(order.customerDoc || "").replace(/\D/g, "");
@@ -259,6 +262,9 @@ function NewSalesOrderContent() {
 
   const isFreePaymentTermsOrderType =
     selectedOrderType?.kind === 'BONIFICACAO' || selectedOrderType?.kind === 'AMOSTRA';
+  const campaignBonusOrderType = linkedOrderTypes.find(type =>
+    type.codtipoped === CAMPAIGN_BONUS_ORDER_TYPE && type.kind === 'BONIFICACAO',
+  );
 
   const getNextTempItemId = useCallback(() => {
     const nextId = nextTempItemIdRef.current;
@@ -574,53 +580,6 @@ function NewSalesOrderContent() {
       .catch(console.error);
   }, []);
   
-  // Item search
-  const searchTermRef = useRef('');
-  useEffect(() => {
-    searchTermRef.current = searchTerm;
-  }, [searchTerm]);
-
-  const searchClientItems = useCallback(async (term: string) => {
-    if (!order.customerId) {
-      // If no customer selected, do not search
-      setSearchResults([]);
-      return;
-    }
-    if (linkedOrderTypes.length > 0 && !order.orderTypeId) {
-      setSearchResults([]);
-      return;
-    }
-
-    setSearchLoading(true);
-    try {
-      const params = new URLSearchParams();
-      params.set('q', term);
-      params.set('onlyActive', '1');
-      if (order.customerId) {
-        params.set('clientId', String(order.customerId));
-      }
-      if (order.orderTypeId) {
-        params.set('orderTypeId', String(order.orderTypeId));
-      }
-      
-      const res = await fetch(`/api/items?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setSearchResults(data.slice(0, 20));
-      }
-    } catch (e) {
-      console.error(e);
-      setSearchResults([]);
-    } finally {
-      setSearchLoading(false);
-    }
-  }, [linkedOrderTypes.length, order.customerId, order.orderTypeId]);
-
-  useEffect(() => {
-    if (!addingItems) return;
-    searchClientItems(searchTermRef.current);
-  }, [addingItems, order.customerId, order.orderTypeId, searchClientItems]);
-
   const addItemToOrder = async (invItem: InventoryItem) => {
     const identity = { inventoryItem: invItem };
     if (hasOrderItem(order.items || [], identity)) {
@@ -664,7 +623,6 @@ function NewSalesOrderContent() {
       };
     });
     setAddingItems(false);
-    setSearchTerm('');
   };
 
   const removeItem = (id: number) => {
@@ -693,6 +651,24 @@ function NewSalesOrderContent() {
       alert('Há itens duplicados no pedido. Ajuste as quantidades e remova as linhas repetidas antes de salvar.');
       return;
     }
+    if (campaignChoice) {
+      if (!activeCampaign) {
+        alert('Aguarde o cálculo da campanha ou limpe a escolha antes de salvar.');
+        return;
+      }
+      if (campaignChoice.mode === 'ITEMS' && (
+        !campaignBonusOrderType || !campaignChoice.items.length || campaignItemsCents > moneyCents(activeCampaign.bonusValue)
+      )) {
+        alert('Selecione itens da tabela de bonificação dentro do bônus disponível.');
+        return;
+      }
+      if (campaignChoice.mode === 'DISCOUNT' && !campaignDiscount) {
+        alert('O pedido precisa ter saldo a pagar para receber o desconto da campanha.');
+        return;
+      }
+      campaignRequestId.current ??= Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+    }
     
     setLoading(true);
     try {
@@ -711,6 +687,12 @@ function NewSalesOrderContent() {
 
           deliveryDate: order.deliveryDate,
           notes: order.notes ?? null,
+          campaignUse: campaignChoice && activeCampaign ? {
+            requestId: campaignRequestId.current,
+            campaignCode: activeCampaign.campaignCode,
+            mode: campaignChoice.mode,
+            items: campaignChoice.items.map(item => ({ inventoryItemId: item.inventoryItem.id, quantity: item.quantity })),
+          } : null,
           items: order.items?.map(it => ({
             inventoryItemId: it.inventoryItem?.id,
             name: it.name,
@@ -753,7 +735,7 @@ function NewSalesOrderContent() {
   const fmtInt = (n: number | undefined) => Math.round(n ?? 0).toLocaleString('pt-BR', { maximumFractionDigits: 0 });
 
   const handleSimulateTaxes = async () => {
-    const items = order.items || [];
+    const items = getItemsWithCampaignDiscount();
     if (items.length === 0) {
       alert('Adicione pelo menos um item para simular impostos.');
       return;
@@ -769,7 +751,7 @@ function NewSalesOrderContent() {
       const res = await fetch('/api/sales/orders/simulate-tax', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(order)
+        body: JSON.stringify({ ...order, items, campaignDiscountApplied: campaignDiscount > 0 })
       });
       
       if (!res.ok) {
@@ -793,7 +775,7 @@ function NewSalesOrderContent() {
       alert('Informe o nome do cliente');
       return;
     }
-    const items = order.items || [];
+    const items = getItemsWithCampaignDiscount();
     if (items.length === 0) {
       alert('Adicione pelo menos um item para gerar o PDF.');
       return;
@@ -921,6 +903,9 @@ function NewSalesOrderContent() {
           quantity: Number(it.quantity || 0),
           unitPrice: Number(it.unitPrice || 0),
           discountPct: Number(it.discountPct || 0),
+          ...(campaignDiscount > 0 ? {
+            lineBase: lineBase(it), lineTotal: Math.max(0, lineBase(it) - lineDiscount(it)),
+          } : {}),
           priceTable: it.inventoryItem?.priceTable
             ? { nrtabpre: it.inventoryItem.priceTable.nrtabpre, descricao: it.inventoryItem.priceTable.descricao }
             : null,
@@ -1009,7 +994,7 @@ function NewSalesOrderContent() {
     return s + lineDiscount(it);
   }, 0);
 
-  const globalTotalNoTax = globalSubtotal - globalDiscount;
+  const globalNetBeforeCampaign = globalSubtotal - globalDiscount;
   const globalWeight = globalItems.reduce((s, it) => s + Math.round(computeWeightKg(it)), 0);
 
   const groups = useMemo(() => {
@@ -1060,11 +1045,39 @@ function NewSalesOrderContent() {
     };
   }, [order.customerDoc, order.customerId, order.items, order.orderTypeId, order.paymentTerms, selectedOrderType]);
 
+  const activeCampaign = campaignPreviewPayload === promotionalCampaignPayload && !isFreePaymentTermsOrderType
+    ? promotionalCampaign
+    : null;
+  const campaignChoice = selectedCampaignChoice?.choice ?? null;
+  const availableCampaignDiscount = activeCampaign
+    ? campaignDiscountCents(activeCampaign.bonusValue, globalNetBeforeCampaign) / 100
+    : 0;
+  const campaignDiscount = campaignChoice?.mode === 'DISCOUNT' ? availableCampaignDiscount : 0;
+  const campaignItemsCents = moneyCents(campaignChoice?.items.reduce((sum, item) => sum + campaignItemValue(item), 0) ?? 0);
+  const globalTotalNoTax = campaignDiscount ? Math.max(0, globalNetBeforeCampaign - campaignDiscount) : globalNetBeforeCampaign;
+
+  function getItemsWithCampaignDiscount() {
+    if (!campaignDiscount) return globalItems;
+    const percentages = distributeCampaignDiscount(globalItems.map(item => ({
+      base: lineBase(item), lineTotal: Math.max(0, lineBase(item) - lineDiscount(item)), discountPct: item.discountPct,
+    })), moneyCents(campaignDiscount));
+    return globalItems.map((item, index) => ({ ...item, discountPct: percentages[index] }));
+  }
+
+  useEffect(() => {
+    setSelectedCampaignChoice(null);
+  }, [order.customerId, order.orderTypeId]);
+
+  useEffect(() => {
+    setTotalWithTax(0);
+  }, [campaignChoice?.mode, promotionalCampaignPayload]);
+
   useEffect(() => {
     const hasRequiredHeader = Boolean(order.customerId && order.orderTypeId && selectedOrderType?.codtipoped);
     const hasItems = (order.items || []).length > 0;
     if (!hasRequiredHeader || !hasItems) {
       setPromotionalCampaign(null);
+      setSelectedCampaignChoice(null);
       setPromotionalCampaignLoading(false);
       return;
     }
@@ -1083,11 +1096,16 @@ function NewSalesOrderContent() {
         if (!res.ok) {
           throw new Error(data?.error || 'Falha ao calcular campanha');
         }
-        setPromotionalCampaign(data?.promotionalCampaign ?? null);
+        if (controller.signal.aborted) return;
+        const next = data?.promotionalCampaign ?? null;
+        setSelectedCampaignChoice(previous => previous?.code === next?.campaignCode ? previous : null);
+        setPromotionalCampaign(next);
+        setCampaignPreviewPayload(promotionalCampaignPayload);
       } catch (err: any) {
-        if (err?.name === 'AbortError') return;
+        if (controller.signal.aborted) return;
         console.error(err);
         setPromotionalCampaign(null);
+        setCampaignPreviewPayload(promotionalCampaignPayload);
       } finally {
         if (!controller.signal.aborted) {
           setPromotionalCampaignLoading(false);
@@ -1360,9 +1378,23 @@ function NewSalesOrderContent() {
           <div className="px-3 py-3 text-sm text-gray-800">
             {promotionalCampaignLoading ? (
               <div className="text-gray-500">Calculando campanha elegível...</div>
-            ) : promotionalCampaign ? (
-              <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
-                Campanha: {promotionalCampaign.campaignDescription} - Valor Bônus {fmtCurrency(promotionalCampaign.bonusValue)}
+            ) : activeCampaign ? (
+              <>
+                <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
+                  Campanha: {activeCampaign.campaignDescription} - Valor Bônus {fmtCurrency(activeCampaign.bonusValue)}
+                </div>
+                {order.customerId && moneyCents(activeCampaign.bonusValue) > 0 && (
+                  <CampaignBonusOptions key={`${order.customerId}:${activeCampaign.campaignCode}`}
+                    bonusValue={activeCampaign.bonusValue} discountValue={availableCampaignDiscount}
+                    clientId={order.customerId} orderTypeId={campaignBonusOrderType?.id}
+                    choice={campaignChoice}
+                    onChange={choice => setSelectedCampaignChoice(choice ? { code: activeCampaign.campaignCode, choice } : null)} />
+                )}
+              </>
+            ) : campaignChoice ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span>Campanha indisponível para o pedido atual.</span>
+                <button type="button" className="text-xs underline" onClick={() => setSelectedCampaignChoice(null)}>Limpar escolha</button>
               </div>
             ) : (
               <div className="text-gray-500">Nenhuma campanha elegível encontrada.</div>
@@ -1398,60 +1430,17 @@ function NewSalesOrderContent() {
                     setHeaderCollapsed(true);
                   }
                   setAddingItems(true);
-                  setSearchTerm('');
-                  searchClientItems('');
                 }}
               >
                 Adicionar itens
               </button>
             </div>
           </div>
-          {addingItems && (
-            <div className="p-3 border-b">
-              <div className="flex items-center gap-2">
-                <input 
-                  className="flex-1 px-2 py-1 border rounded" 
-                  placeholder="Pesquisar itens (digite para buscar)" 
-                  value={searchTerm} 
-                  onChange={(e) => { 
-                    const v = e.target.value; 
-                    setSearchTerm(v); 
-                    searchClientItems(v); 
-                  }} 
-                  autoFocus
-                />
-                <button className="px-2 py-1 text-xs border rounded" onClick={() => setAddingItems(false)}>Fechar</button>
-              </div>
-              <div className="mt-2">
-                {searchLoading && <div className="text-xs text-gray-500">Buscando...</div>}
-                {searchResults.length === 0 && searchTerm && <div className="text-xs text-gray-500">Nenhum item encontrado.</div>}
-                <ul className="divide-y max-h-60 overflow-auto">
-                  {searchResults.map((it) => (
-                    <li key={it.id} className="py-2 flex items-center gap-3 cursor-pointer hover:bg-gray-50 px-2 rounded" onClick={() => { void addItemToOrder(it); }}>
-                      <div className="w-10 h-10 border rounded bg-white overflow-hidden flex items-center justify-center shrink-0">
-                        {it.sku ? (
-                          <img
-                            src={`/api/items/sku/${encodeURIComponent(String(it.sku))}/thumbnail`}
-                            alt=""
-                            className="w-10 h-10 object-contain"
-                            loading="lazy"
-                            onError={(e) => {
-                              (e.currentTarget as HTMLImageElement).style.display = 'none';
-                            }}
-                          />
-                        ) : null}
-                      </div>
-                      <div className="flex-1">
-                        <div className="text-sm font-medium">{it.name}</div>
-                        <div className="text-xs text-gray-600">
-                          {it.sku || '-'} • {it.unit || '-'} 
-                          {it.unitPrice ? ` • ${it.unitPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}` : ''}
-                        </div>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+          {addingItems && order.customerId && !(linkedOrderTypes.length > 0 && !order.orderTypeId) && (
+            <div className="border-b">
+              <OrderItemPicker<InventoryItem> key={`${order.customerId}:${order.orderTypeId}`}
+                clientId={order.customerId} orderTypeId={order.orderTypeId}
+                onClose={() => setAddingItems(false)} onSelect={item => { void addItemToOrder(item); }} />
             </div>
           )}
         </div>

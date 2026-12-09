@@ -3,6 +3,7 @@ import { prisma } from '../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
 import { getBestPromotionalCampaignForOrder } from '../../../../../lib/promotional-campaigns';
+import { campaignOrderEditMessage, findCampaignOrderUse } from '../../../../../lib/sales-order-campaign-use';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
   const g = global as any;
@@ -107,6 +108,8 @@ export async function GET(_: Request, props: { params: Promise<{ id: string }> }
         entity: true,
         createdBy: { select: { doc: true } },
         orderType: { select: { codtipoped: true } },
+        campaignUse: { include: { bonusOrder: { select: { id: true, code: true } } } },
+        campaignOrigin: { include: { order: { select: { id: true, code: true } } } },
         items: {
           include: {
             inventoryItem: { include: { commercialFamily: true } }
@@ -116,7 +119,9 @@ export async function GET(_: Request, props: { params: Promise<{ id: string }> }
     });
     if (!order) return NextResponse.json({ error: 'Pedido não encontrado' }, { status: 404 });
 
-    const promotionalCampaign = await getBestPromotionalCampaignForOrder(order);
+    const promotionalCampaign = order.campaignUse || order.campaignOrigin
+      ? null
+      : await getBestPromotionalCampaignForOrder(order);
 
     let history: any[] = [];
     try {
@@ -168,6 +173,10 @@ export async function PATCH(request: Request, props: { params: Promise<{ id: str
     }
 
     const body = await request.json();
+    if (['customerName', 'customerDoc', 'clientId', 'orderTypeId', 'paymentTerms'].some(field => field in body) &&
+        await findCampaignOrderUse(prisma, id)) {
+      return NextResponse.json({ error: campaignOrderEditMessage }, { status: 409 });
+    }
     const allowed: Record<string, any> = {};
     if (typeof body.status === 'string') {
       allowed.status = String(body.status);
@@ -315,12 +324,28 @@ export async function DELETE(_: Request, props: { params: Promise<{ id: string }
       if (!ok) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    await prisma.$transaction([
-      prisma.salesOrderItem.deleteMany({ where: { orderId: id } }),
-      prisma.salesOrderInvoice.deleteMany({ where: { orderId: id } }),
-      prisma.salesOrderStatusHistory.deleteMany({ where: { orderId: id } }),
-      prisma.salesOrder.delete({ where: { id } }),
-    ]);
+    const deleted = await prisma.$transaction(async tx => {
+      const use = await findCampaignOrderUse(tx, id);
+      if (use?.bonusOrderId) {
+        if (use.orderId === id) {
+          return 'Exclua o pedido de bonificação vinculado antes de excluir a venda.';
+        }
+        const bonus = await tx.salesOrder.findUnique({
+          where: { id: use.bonusOrderId },
+          select: { status: true, erpOrderNumber: true },
+        });
+        if (!bonus || bonus.erpOrderNumber || !['OPEN', 'ORÇAMENTO', 'ORCAMENTO'].includes(bonus.status.trim().toUpperCase())) {
+          return 'A bonificação já foi encaminhada e impede a exclusão.';
+        }
+        await tx.salesOrderCampaignUse.delete({ where: { orderId: use.orderId } });
+      }
+      await tx.salesOrderItem.deleteMany({ where: { orderId: id } });
+      await tx.salesOrderInvoice.deleteMany({ where: { orderId: id } });
+      await tx.salesOrderStatusHistory.deleteMany({ where: { orderId: id } });
+      await tx.salesOrder.delete({ where: { id } });
+      return null;
+    });
+    if (deleted) return NextResponse.json({ error: deleted }, { status: 409 });
     return NextResponse.json({ ok: true });
   } catch (err: any) {
     return NextResponse.json({ error: String(err?.message || err) }, { status: 500 });

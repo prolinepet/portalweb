@@ -479,8 +479,26 @@ model SalesOrder {
   triangularCustomerName String?
   triangularCustomerDoc  String?
   invoices               SalesOrderInvoice[]
+  campaignUse            SalesOrderCampaignUse? @relation("CampaignSale")
+  campaignOrigin         SalesOrderCampaignUse? @relation("CampaignBonus")
 
   @@map("salesorder")
+}
+
+model SalesOrderCampaignUse {
+  orderId             Int        @id
+  requestId           String     @unique @db.Char(32)
+  bonusOrderId        Int?       @unique
+  bonusPriceTableId   Int?
+  salePriceTableId    Int
+  campaignCode        String     @db.VarChar(30)
+  campaignDescription String     @db.VarChar(120)
+  availableCents      Int
+  usedCents           Int
+  order               SalesOrder @relation("CampaignSale", fields: [orderId], references: [id], onDelete: Cascade)
+  bonusOrder          SalesOrder? @relation("CampaignBonus", fields: [bonusOrderId], references: [id], onDelete: Restrict)
+
+  @@map("salesordercampaignuse")
 }
 
 model SalesOrderInvoice {

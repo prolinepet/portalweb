@@ -3,6 +3,7 @@ import { prisma } from '../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/auth';
 import { includesAnySearchText } from '../../../lib/text-search';
+import { getPrimaryOrderPriceTable } from '../../../lib/order-price-table';
 
 async function hasUserInventoryItemPriceTable(): Promise<boolean> {
   try {
@@ -62,27 +63,8 @@ export async function GET(request: Request) {
 
     if (filterClientId) {
       if (filterOrderTypeId) {
-        const [clientLinks, typeLinks] = await Promise.all([
-          prisma.clientPriceTable.findMany({
-            where: { clientId: filterClientId },
-            select: { priceTableId: true },
-          }),
-          prisma.orderTypePriceTable.findMany({
-            where: { orderTypeId: filterOrderTypeId },
-            orderBy: { priceTable: { descricao: 'asc' } },
-            select: { priceTableId: true },
-          }),
-        ]);
-
-        const clientPtIds = new Set(clientLinks.map((l) => Number(l.priceTableId)));
-        const allowedPtIds = Array.from(
-          new Set(typeLinks.map((l) => Number(l.priceTableId)).filter((id) => clientPtIds.has(id)))
-        ).filter((n) => Number.isFinite(n) && n > 0);
-
-        if (allowedPtIds.length === 0) return NextResponse.json([]);
-
-        const primaryPriceTableId = Number(allowedPtIds[0]);
-        if (!Number.isFinite(primaryPriceTableId) || primaryPriceTableId <= 0) return NextResponse.json([]);
+        const primaryPriceTableId = await getPrimaryOrderPriceTable(filterClientId, filterOrderTypeId);
+        if (!primaryPriceTableId) return NextResponse.json([]);
 
         const rows = await prisma.priceTableItem.findMany({
           where: {
@@ -108,7 +90,7 @@ export async function GET(request: Request) {
                 grammage: true,
                 commercialFamilyId: true,
                 thumbnailMime: true,
-                commercialFamily: { select: { id: true, description: true } },
+                commercialFamily: { select: { id: true, description: true, erpCode: true, priceBy: true } },
               },
             },
           },

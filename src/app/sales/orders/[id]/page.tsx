@@ -69,6 +69,16 @@ type SalesOrder = {
   triangularCustomerName?: string | null;
   triangularCustomerDoc?: string | null;
   promotionalCampaign?: PromotionalCampaignResult | null;
+  campaignUse?: {
+    campaignDescription: string;
+    availableCents: number;
+    usedCents: number;
+    bonusOrder?: { id: number; code: string } | null;
+  } | null;
+  campaignOrigin?: {
+    campaignDescription: string;
+    order: { id: number; code: string };
+  } | null;
 };
 
 type SalesOrderInvoice = {
@@ -363,7 +373,8 @@ export default function SalesOrderMaintenancePage() {
     setSearchHistItemDiscount(false);
   }, [isCpfCustomer, isSelfCustomer]);
 
-  const canEditOrder = isEditableStatus(order?.status);
+  const hasCampaignUse = Boolean(order?.campaignUse || order?.campaignOrigin);
+  const canEditOrder = !hasCampaignUse && isEditableStatus(order?.status);
   const effectiveOrderTypeId =
     hdrDraft.orderTypeId != null
       ? Number(hdrDraft.orderTypeId)
@@ -667,6 +678,9 @@ export default function SalesOrderMaintenancePage() {
           quantity: Number(it.quantity || 0),
           unitPrice: Number(it.unitPrice || 0),
           discountPct: Number(it.discountPct || 0),
+          ...(hasCampaignUse ? {
+            lineBase: lineBase(it), lineTotal: Math.max(0, lineBase(it) - lineDiscount(it)),
+          } : {}),
           priceTable: it.inventoryItem?.priceTable
             ? { nrtabpre: it.inventoryItem.priceTable.nrtabpre, descricao: it.inventoryItem.priceTable.descricao }
             : null,
@@ -1209,7 +1223,7 @@ export default function SalesOrderMaintenancePage() {
   const globalItems = orderItems;
   const globalSubtotal = globalItems.reduce((s, it) => s + lineBase(it), 0);
   const globalDiscount = globalItems.reduce((s, it) => s + lineDiscount(it), 0);
-  const globalTotalNoTax = globalSubtotal - globalDiscount;
+  const globalTotalNoTax = hasCampaignUse && order ? order.total : globalSubtotal - globalDiscount;
   const globalWeight = globalItems.reduce((s, it) => s + Math.round(computeWeightKg(it)), 0);
 
   const groups = useMemo(() => {
@@ -1341,7 +1355,7 @@ export default function SalesOrderMaintenancePage() {
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
                   )}
                 </button>
-                    <button className={`${ICON_BTN} ${!isDeletableStatus(order?.status) || isHeaderEditing ? 'opacity-50 cursor-not-allowed' : ''}`} title="Excluir" aria-label="Excluir" disabled={!isDeletableStatus(order?.status) || isHeaderEditing} style={{ opacity: !isDeletableStatus(order?.status) || isHeaderEditing ? 0.5 : 1, pointerEvents: !isDeletableStatus(order?.status) || isHeaderEditing ? 'none' : 'auto' }} onClick={async () => { if (!order) return; if (!confirm('Confirma excluir este pedido?')) return; const r = await fetch(`/api/sales/orders/${order.id}`, { method: 'DELETE' }); if (r.ok) router.push('/sales/orders'); }}>
+                    <button className={`${ICON_BTN} ${!isDeletableStatus(order?.status) || isHeaderEditing ? 'opacity-50 cursor-not-allowed' : ''}`} title="Excluir" aria-label="Excluir" disabled={!isDeletableStatus(order?.status) || isHeaderEditing} style={{ opacity: !isDeletableStatus(order?.status) || isHeaderEditing ? 0.5 : 1, pointerEvents: !isDeletableStatus(order?.status) || isHeaderEditing ? 'none' : 'auto' }} onClick={async () => { if (!order) return; if (!confirm('Confirma excluir este pedido?')) return; const r = await fetch(`/api/sales/orders/${order.id}`, { method: 'DELETE' }); if (r.ok) router.push('/sales/orders'); else alert((await r.json().catch(() => null))?.error || 'Falha ao excluir pedido'); }}>
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                     </button>
 
@@ -1389,10 +1403,10 @@ export default function SalesOrderMaintenancePage() {
                       </>
                     ) : (
                       <button 
-                        className={`${ICON_BTN} ${(!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado') || checkingEdit ? 'opacity-50 cursor-not-allowed' : ''}`} 
-                        title="Editar" 
+                        className={`${ICON_BTN} ${hasCampaignUse || (!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado') || checkingEdit ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        title={hasCampaignUse ? 'Condições comerciais vinculadas à campanha' : 'Editar'}
                         aria-label="Editar" 
-                        disabled={(!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado') || checkingEdit} 
+                        disabled={hasCampaignUse || (!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado') || checkingEdit}
                         onClick={async () => {
                         const status = statusLabelPt(order?.status);
                         if (status === 'Integrado') {
@@ -1844,7 +1858,22 @@ export default function SalesOrderMaintenancePage() {
               <span className="text-sm text-gray-700">Campanhas</span>
             </div>
             <div className="px-3 py-3 text-sm text-gray-800">
-              {order.promotionalCampaign ? (
+              {order.campaignUse ? (
+                <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
+                  <div>Campanha: {order.campaignUse.campaignDescription} · Bônus disponível {fmtCurrency(order.campaignUse.availableCents / 100)}</div>
+                  {order.campaignUse.bonusOrder ? (
+                    <div>
+                      {fmtCurrency(order.campaignUse.usedCents / 100)} utilizados no pedido de bonificação{' '}
+                      <a className="underline" href={`/sales/orders/${order.campaignUse.bonusOrder.id}`}>{order.campaignUse.bonusOrder.code}</a>
+                    </div>
+                  ) : <div>Desconto aplicado ao pedido {fmtCurrency(order.campaignUse.usedCents / 100)}</div>}
+                </div>
+              ) : order.campaignOrigin ? (
+                <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
+                  {order.campaignOrigin.campaignDescription} · Bonificação do pedido{' '}
+                  <a className="underline" href={`/sales/orders/${order.campaignOrigin.order.id}`}>{order.campaignOrigin.order.code}</a>
+                </div>
+              ) : order.promotionalCampaign ? (
                 <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
                   Campanha: {order.promotionalCampaign.campaignDescription} - Valor Bônus {fmtCurrency(order.promotionalCampaign.bonusValue)}
                 </div>
@@ -1947,8 +1976,8 @@ export default function SalesOrderMaintenancePage() {
                     <SalesOrderItemCard
                       key={it.id}
                       item={it}
-                      isOrderEditable={isEditableStatus(order?.status)}
-                      canDelete={isDeletableStatus(order?.status)}
+                      isOrderEditable={canEditOrder}
+                      canDelete={canEditOrder}
                       disableDiscountFields={isCpfCustomer || isSelfCustomer}
                       onPreviewUpdate={(updated) => {
                         setOrderItems((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
@@ -2016,7 +2045,7 @@ export default function SalesOrderMaintenancePage() {
                            key={it.id}
                            item={it}
                            isOrderEditable={isHeaderEditing}
-                           canDelete={isDeletableStatus(order?.status) && !isHeaderEditing}
+                           canDelete={canEditOrder && !isHeaderEditing}
                            disableDiscountFields={isCpfCustomer || isSelfCustomer}
                            onPreviewUpdate={(updated) => {
                              setOrderItems(prev => prev.map(i => i.id === updated.id ? updated : i));

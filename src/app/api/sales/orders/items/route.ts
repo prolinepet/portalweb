@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { duplicateOrderItemMessage, hasOrderItem } from '../../../../../lib/sales-order-item-duplicates';
+import { campaignOrderEditMessage, findCampaignOrderUse } from '../../../../../lib/sales-order-campaign-use';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
   const g = global as any;
@@ -94,6 +95,7 @@ export async function POST(request: Request) {
     const created = await prisma.$transaction(async (tx) => {
       // Serialize additions to the same order so simultaneous requests cannot both pass validation.
       await tx.$queryRaw`SELECT id FROM salesorder WHERE id = ${orderId} FOR UPDATE`;
+      if (await findCampaignOrderUse(tx, orderId)) return 'CAMPAIGN';
       const existingItems = await tx.salesOrderItem.findMany({
         where: { orderId },
         include: { inventoryItem: { select: { id: true, sku: true } } },
@@ -177,6 +179,7 @@ export async function POST(request: Request) {
       return item;
     });
 
+    if (created === 'CAMPAIGN') return NextResponse.json({ error: campaignOrderEditMessage }, { status: 409 });
     if (!created) return NextResponse.json({ error: duplicateOrderItemMessage }, { status: 409 });
     return NextResponse.json(created, { status: 201 });
   } catch (err: any) {

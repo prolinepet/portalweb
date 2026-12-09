@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
+import { campaignOrderEditMessage, findCampaignOrderUse } from '../../../../../../lib/sales-order-campaign-use';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
   const g = global as any;
@@ -91,6 +92,9 @@ export async function PATCH(request: Request, props: { params: Promise<{ id: str
     if (keys.length === 0) return NextResponse.json({ error: 'Nada para atualizar' }, { status: 400 });
 
     const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.salesOrderItem.findUnique({ where: { id }, select: { orderId: true } });
+      if (!existing) return null;
+      if (await findCampaignOrderUse(tx, existing.orderId)) return 'CAMPAIGN';
       const after = await tx.salesOrderItem.update({
         where: { id },
         data: allowed,
@@ -162,6 +166,8 @@ export async function PATCH(request: Request, props: { params: Promise<{ id: str
       const commercialFamilyId = invId ? (invInfoMap.get(invId)?.commercialFamilyId ?? null) : null;
       return saved ? { ...saved, commercialFamilyId } : { ...after, commercialFamilyId };
     });
+    if (updated === 'CAMPAIGN') return NextResponse.json({ error: campaignOrderEditMessage }, { status: 409 });
+    if (!updated) return NextResponse.json({ error: 'Item não encontrado' }, { status: 404 });
     return NextResponse.json(updated);
   } catch (err: any) {
     return NextResponse.json({ error: String(err?.message || err) }, { status: 500 });
@@ -175,7 +181,7 @@ export async function DELETE(request: Request, props: { params: Promise<{ id: st
     const id = parseIdParam(params.id);
     if (!id) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
 
-    await prisma.$transaction(async (tx) => {
+    const deleted = await prisma.$transaction(async (tx) => {
       const item = await tx.salesOrderItem.findUnique({
         where: { id },
         select: { orderId: true }
@@ -184,6 +190,7 @@ export async function DELETE(request: Request, props: { params: Promise<{ id: st
       if (!item) {
         throw new Error('Item não encontrado');
       }
+      if (await findCampaignOrderUse(tx, item.orderId)) return false;
 
       await tx.salesOrderItem.delete({
         where: { id }
@@ -251,8 +258,10 @@ export async function DELETE(request: Request, props: { params: Promise<{ id: st
           total
         }
       });
+      return true;
     });
 
+    if (!deleted) return NextResponse.json({ error: campaignOrderEditMessage }, { status: 409 });
     return NextResponse.json({ ok: true });
   } catch (err: any) {
     console.error('Erro ao excluir item:', err);

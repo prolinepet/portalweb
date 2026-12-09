@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { getPrimaryOrderPriceTable } from "./order-price-table";
 
 type CampaignOrderItem = {
   quantity?: number | null;
@@ -254,26 +255,12 @@ async function resolvePriceTableCodesByInventoryItem(
   );
   if (!inventoryItemIds.length) return out;
 
-  const [clientLinks, typeLinks] = await Promise.all([
-    prisma.clientPriceTable.findMany({
-      where: { clientId: Math.trunc(clientId) },
-      select: { priceTableId: true },
-    }),
-    prisma.orderTypePriceTable.findMany({
-      where: { orderTypeId: Math.trunc(orderTypeId) },
-      orderBy: { priceTable: { descricao: "asc" } },
-      select: { priceTableId: true },
-    }),
-  ]);
-
-  const clientPriceTableIds = new Set(clientLinks.map((row) => Number(row.priceTableId)));
-  // Use the same primary table as the order's item catalog.
-  const primaryPriceTable = typeLinks.find(({ priceTableId }) => clientPriceTableIds.has(priceTableId));
-  if (!primaryPriceTable) return out;
+  const priceTableId = await getPrimaryOrderPriceTable(Math.trunc(clientId), Math.trunc(orderTypeId));
+  if (!priceTableId) return out;
 
   const rows = await prisma.priceTableItem.findMany({
     where: {
-      priceTableId: primaryPriceTable.priceTableId,
+      priceTableId,
       inventoryItemId: { in: inventoryItemIds.map((id) => Math.trunc(id)) },
       priceTable: { situacao: 1 },
     },

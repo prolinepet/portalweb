@@ -3,9 +3,9 @@ import { prisma } from '../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
 
-function formatDiscountPct(v: any): string {
+function formatDiscountPct(v: any, campaign = false): string {
   const n = Number(v ?? 0);
-  return Number.isFinite(n) && n > 0 ? n.toFixed(2) : '0';
+  return Number.isFinite(n) && n > 0 ? n.toFixed(campaign ? 8 : 2) : '0';
 }
 
 function formatDiscountValue(v: any): string {
@@ -202,8 +202,8 @@ export async function POST(request: Request) {
           orderId: 0,
           sku: item.sku || item.inventoryItem?.sku || "",
           quantity: item.quantity,
-          discountPct: formatDiscountPct(item.discountPct),
-          discountOrd: formatDiscountPct(item.discountPct),
+          discountPct: formatDiscountPct(item.discountPct, body?.campaignDiscountApplied === true),
+          discountOrd: formatDiscountPct(item.discountPct, body?.campaignDiscountApplied === true),
           discountValue: formatDiscountValue(item.discountValue),
           clientOrderNumber: item.clientOrderNumber || "",
           clientOrderItemNumber: item.clientOrderItemNumber || 0,

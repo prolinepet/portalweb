@@ -3,9 +3,9 @@ import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
 
-function formatDiscountPct(v: any): string {
+function formatDiscountPct(v: any, campaign = false): string {
   const n = Number(v ?? 0);
-  return Number.isFinite(n) && n > 0 ? n.toFixed(2) : '0';
+  return Number.isFinite(n) && n > 0 ? n.toFixed(campaign ? 8 : 2) : '0';
 }
 
 function formatDiscountValue(v: any): string {
@@ -66,6 +66,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       include: {
         entity: true,
         client: true,
+        campaignUse: { select: { bonusOrderId: true, salePriceTableId: true } },
+        campaignOrigin: { select: { bonusPriceTableId: true } },
         items: {
           include: {
             inventoryItem: true
@@ -168,7 +170,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
         prisma.orderTypePriceTable.findMany({ where: { orderTypeId: Math.trunc(orderTypeId) }, select: { priceTableId: true } }),
       ]);
       const clientPtIds = new Set(clientLinks.map((l) => Number(l.priceTableId)));
-      const allowedPtIds = Array.from(
+      const campaignPriceTableId = order.campaignOrigin?.bonusPriceTableId ?? order.campaignUse?.salePriceTableId;
+      const allowedPtIds = campaignPriceTableId ? [campaignPriceTableId] : Array.from(
         new Set(typeLinks.map((l) => Number(l.priceTableId)).filter((id) => clientPtIds.has(id)))
       ).filter((n) => Number.isFinite(n) && n > 0);
       if (allowedPtIds.length > 0) {
@@ -239,8 +242,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           orderId: order.id,
           sku: item.sku || item.inventoryItem?.sku || "",
           quantity: item.quantity,
-          discountPct: formatDiscountPct((item as any)?.discountPct),
-          discountOrd: formatDiscountPct((item as any)?.discountPct),
+          discountPct: formatDiscountPct(item.discountPct, Boolean(order.campaignUse && !order.campaignUse.bonusOrderId)),
+          discountOrd: formatDiscountPct(item.discountPct, Boolean(order.campaignUse && !order.campaignUse.bonusOrderId)),
           discountValue: formatDiscountValue((item as any)?.discountValue),
           clientOrderNumber: item.clientOrderNumber || "",
           clientOrderItemNumber: item.clientOrderItemNumber || 0,

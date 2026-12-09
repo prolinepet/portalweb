@@ -3,6 +3,10 @@ import { prisma } from '../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/auth';
 import { duplicateOrderItemMessage, hasDuplicateOrderItems } from '../../../../lib/sales-order-item-duplicates';
+import { campaignDiscountCents, distributeCampaignDiscount, moneyCents } from '../../../../lib/campaign-bonus';
+import { getBestPromotionalCampaignForOrder } from '../../../../lib/promotional-campaigns';
+import { getPrimaryOrderPriceTable } from '../../../../lib/order-price-table';
+import { getCampaignBonusOrderItems } from '../../../../lib/sales-order-campaign-use';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -205,6 +209,23 @@ export async function POST(request: Request) {
     const body = await request.json();
     const session = await getServerSession(authOptions);
     const createdById = session?.user ? Number((session.user as any).id) : undefined;
+    const campaignUse = body?.campaignUse;
+    const campaignRequestId = campaignUse?.requestId;
+    if (campaignUse != null && (!createdById || !/^[a-f0-9]{32}$/.test(String(campaignRequestId ?? '')))) {
+      return NextResponse.json({ error: 'Solicitação de campanha inválida.' }, { status: 400 });
+    }
+    async function existingCampaignOrder() {
+      if (!campaignRequestId || !createdById) return null;
+      const saved = await prisma.salesOrderCampaignUse.findUnique({
+        where: { requestId: campaignRequestId },
+        select: { orderId: true, order: { select: { createdById: true } }, bonusOrder: { select: { id: true, code: true } } },
+      });
+      return saved?.order.createdById === createdById ? { id: saved.orderId, bonusOrder: saved.bonusOrder } : null;
+    }
+    if (campaignUse != null) {
+      const saved = await existingCampaignOrder();
+      if (saved) return NextResponse.json(saved, { status: 201 });
+    }
 
     const bonusFromOrderIdRaw = (body as any)?.bonusFromOrderId;
     const bonusOrderTypeIdRaw = (body as any)?.bonusOrderTypeId;
@@ -686,12 +707,17 @@ export async function POST(request: Request) {
     const invIds = rawItems
       .map((it: any) => Number(it?.inventoryItemId))
       .filter((n: any) => Number.isFinite(n) && n > 0);
-    const invMap = new Map<number, { sku: string | null; priceBy?: string | null; unitWeightKg?: number | null }>();
+    const invMap = new Map<number, {
+      sku: string | null;
+      priceBy?: string | null;
+      unitWeightKg?: number | null;
+      commercialFamily?: { erpCode: string | null; priceBy: string | null } | null;
+    }>();
     if (invIds.length > 0) {
       const unique = Array.from(new Set(invIds));
       const invItems = await prisma.inventoryItem.findMany({
         where: { id: { in: unique } },
-        select: { id: true, sku: true, unitWeightKg: true, commercialFamily: { select: { priceBy: true } } },
+        select: { id: true, sku: true, unitWeightKg: true, commercialFamily: { select: { priceBy: true, erpCode: true } } },
       });
       for (const it of invItems) {
         const id = Number(it.id);
@@ -700,6 +726,7 @@ export async function POST(request: Request) {
           sku: it.sku,
           priceBy: it.commercialFamily?.priceBy != null ? String(it.commercialFamily.priceBy) : null,
           unitWeightKg: it.unitWeightKg != null ? Number(it.unitWeightKg) : null,
+          commercialFamily: it.commercialFamily,
         });
       }
     }
@@ -873,6 +900,122 @@ export async function POST(request: Request) {
       total,
       items: { create: normalizedItems },
     } as const;
+
+    if (campaignUse != null) {
+      if (!createdById) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      if (!clientId || !orderTypeId || isFreePaymentTermsOrderType ||
+          !['DISCOUNT', 'ITEMS'].includes(campaignUse.mode)) {
+        return NextResponse.json({ error: 'Escolha de campanha inválida para este pedido.' }, { status: 400 });
+      }
+
+      const [client, orderType, tableId] = await Promise.all([
+        prisma.client.findUnique({ where: { id: clientId }, select: { doc: true } }),
+        prisma.orderType.findUnique({ where: { id: orderTypeId }, select: { codtipoped: true } }),
+        getPrimaryOrderPriceTable(clientId, orderTypeId),
+      ]);
+      if (!client?.doc || normalizeDoc(client.doc) !== customerDocNorm || !orderType || !tableId) {
+        return NextResponse.json({ error: 'Cliente, tipo de pedido ou tabela inválidos para a campanha.' }, { status: 400 });
+      }
+
+      const priceRows = await prisma.priceTableItem.findMany({
+        where: { priceTableId: tableId, inventoryItemId: { in: invIds }, inventoryItem: { active: true } },
+        select: { inventoryItemId: true, unitPrice: true },
+      });
+      const prices = new Map(priceRows.map(row => [row.inventoryItemId, row.unitPrice]));
+      const saleLines = normalizedItems.map(item => {
+        const inv = item.inventoryItemId ? invMap.get(item.inventoryItemId) : undefined;
+        const base = lineBase(item, inv?.priceBy, inv?.unitWeightKg);
+        const priceBy = String(inv?.priceBy ?? '').trim().toUpperCase();
+        const units = priceBy === 'WEIGHT' || priceBy === 'PESO' ? computeWeightKg(item, inv?.unitWeightKg) : item.quantity;
+        const originalDiscount = base * item.discountPct / 100 + units * item.discountValue;
+        return { ...item, base, originalDiscount };
+      });
+      if (!saleLines.length || !Number.isFinite(total) || saleLines.some(item =>
+        !item.inventoryItemId || prices.get(item.inventoryItemId) !== item.unitPrice ||
+        !Number.isInteger(item.quantity) || item.quantity <= 0 || item.quantity > 2147483647 ||
+        !Number.isFinite(item.base) || item.base < 0 ||
+        item.discountPct < 0 || item.discountPct > 100 || item.discountValue < 0 ||
+        item.originalDiscount - item.base > Number.EPSILON * Math.max(1, item.base)
+      )) {
+        return NextResponse.json({ error: 'Confira quantidades, preços e descontos dos itens da venda antes de usar a campanha.' }, { status: 400 });
+      }
+
+      const campaign = await getBestPromotionalCampaignForOrder({
+        clientId, customerDoc: client.doc, orderTypeId, orderType, paymentTerms,
+        createdBy: { doc: (session?.user as { doc?: string } | undefined)?.doc },
+        items: normalizedItems.map(item => {
+          const id = item.inventoryItemId;
+          const inventoryItem = id ? invMap.get(id) : undefined;
+          return { ...item, sku: inventoryItem?.sku, inventoryItem: { ...inventoryItem, id } };
+        }),
+      });
+      const availableCents = moneyCents(campaign?.bonusValue ?? 0);
+      if (!campaign || campaign.campaignCode !== campaignUse.campaignCode ||
+          !Number.isSafeInteger(availableCents) || availableCents <= 0 || availableCents > 2147483647) {
+        return NextResponse.json({ error: 'A campanha do pedido mudou. Confira o bônus disponível antes de salvar.' }, { status: 409 });
+      }
+
+      const bonus = campaignUse.mode === 'ITEMS'
+        ? await getCampaignBonusOrderItems(clientId, campaignUse.items)
+        : null;
+      if (bonus && 'error' in bonus) return NextResponse.json({ error: bonus.error }, { status: 400 });
+      const usedCents = bonus ? moneyCents(bonus.subtotal) : campaignDiscountCents(campaign.bonusValue, total);
+      if (!usedCents || usedCents > availableCents) {
+        return NextResponse.json({ error: 'O valor escolhido deve ser maior que zero e caber no bônus disponível.' }, { status: 400 });
+      }
+
+      const discount = bonus ? 0 : usedCents / 100;
+      const percentages = distributeCampaignDiscount(saleLines, bonus ? 0 : usedCents);
+      const saleItems = normalizedItems.map((item, index) => ({
+        ...item,
+        discountPct: percentages[index],
+        lineTotal: Math.max(0, item.lineTotal - saleLines[index].base * (percentages[index] - item.discountPct) / 100),
+      }));
+
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const created = await prisma.$transaction(async tx => {
+            const sale = await tx.salesOrder.create({
+              data: {
+                ...baseOrderCreateData,
+                code: await generateNextSalesOrderCode(tx),
+                discountTotal: discountTotal + discount,
+                total: Math.max(0, total - discount),
+                items: { create: saleItems },
+              },
+              select: { id: true },
+            });
+            const bonusOrder = bonus && await tx.salesOrder.create({
+              data: {
+                entityId, clientId, customerName, customerDoc: customerDocNorm, createdById,
+                code: await generateNextSalesOrderCode(tx),
+                orderTypeId: bonus.orderTypeId,
+                deliveryDate: baseOrderCreateData.deliveryDate,
+                subtotal: bonus.subtotal,
+                total: bonus.subtotal,
+                items: { create: bonus.items.map(item => ({ ...item })) },
+              },
+              select: { id: true, code: true },
+            });
+            await tx.salesOrderCampaignUse.create({
+              data: {
+                orderId: sale.id, requestId: campaignRequestId, salePriceTableId: tableId,
+                bonusOrderId: bonusOrder?.id, bonusPriceTableId: bonus?.priceTableId,
+                availableCents, usedCents,
+                campaignCode: campaign.campaignCode, campaignDescription: campaign.campaignDescription,
+              },
+            });
+            return { id: sale.id, bonusOrder };
+          });
+          return NextResponse.json(created, { status: 201 });
+        } catch (error) {
+          const saved = await existingCampaignOrder();
+          if (saved) return NextResponse.json(saved, { status: 201 });
+          if (!isUniqueSalesOrderCodeError(error)) throw error;
+        }
+      }
+      return NextResponse.json({ error: 'Falha ao gerar número do pedido' }, { status: 500 });
+    }
 
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = await generateNextSalesOrderCode(prisma);
