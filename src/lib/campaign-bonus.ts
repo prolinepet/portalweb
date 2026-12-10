@@ -43,16 +43,3 @@ export function campaignDiscountCents(bonusValue: number, netOrderValue: number)
   const payableCents = Math.floor(netCents + Number.EPSILON * Math.max(1, Math.abs(netCents)));
   return Math.max(0, Math.min(moneyCents(bonusValue), payableCents));
 }
-
-export function distributeCampaignDiscount(
-  lines: { base: number; lineTotal: number; discountPct: number }[],
-  discountCents: number,
-): number[] {
-  const netTotal = lines.reduce((sum, line) => sum + line.lineTotal, 0);
-  if (!discountCents || !netTotal) return lines.map(line => line.discountPct);
-
-  return lines.map(line => {
-    const share = discountCents * line.lineTotal / netTotal;
-    return line.base > 0 ? line.discountPct + share / line.base : line.discountPct;
-  });
-}

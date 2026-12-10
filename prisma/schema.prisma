@@ -495,6 +495,7 @@ model SalesOrderCampaignUse {
   campaignDescription String     @db.VarChar(120)
   availableCents      Int
   usedCents           Int
+  orderDiscountCents  Int        @default(0)
   order               SalesOrder @relation("CampaignSale", fields: [orderId], references: [id], onDelete: Cascade)
   bonusOrder          SalesOrder? @relation("CampaignBonus", fields: [bonusOrderId], references: [id], onDelete: Restrict)
 

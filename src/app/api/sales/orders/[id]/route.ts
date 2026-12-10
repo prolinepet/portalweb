@@ -109,7 +109,7 @@ export async function GET(_: Request, props: { params: Promise<{ id: string }> }
         createdBy: { select: { doc: true } },
         orderType: { select: { codtipoped: true } },
         campaignUse: { include: { bonusOrder: { select: { id: true, code: true } } } },
-        campaignOrigin: { include: { order: { select: { id: true, code: true } } } },
+        campaignOrigin: { include: { order: { select: { id: true, code: true, status: true, erpOrderNumber: true } } } },
         items: {
           include: {
             inventoryItem: { include: { commercialFamily: true } }

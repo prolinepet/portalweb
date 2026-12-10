@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
+import { formatErpOrderDiscount, getBonusErpItems, getCampaignBonusOrderItems } from '../../../../../lib/sales-order-campaign-use';
+import { getPrimaryOrderPriceTable } from '../../../../../lib/order-price-table';
 
-function formatDiscountPct(v: any, campaign = false): string {
+function formatDiscountPct(v: any): string {
   const n = Number(v ?? 0);
-  return Number.isFinite(n) && n > 0 ? n.toFixed(campaign ? 8 : 2) : '0';
+  return Number.isFinite(n) && n > 0 ? n.toFixed(2) : '0';
 }
 
 function formatDiscountValue(v: any): string {
@@ -110,6 +112,28 @@ export async function POST(request: Request) {
         if (term?.code) paymentTermsErp = term.code;
       }
     }
+    const orderDiscountCents = body?.campaignDiscountCents ?? 0;
+    const requestedBonusItems = body?.campaignBonusItems;
+    if (!Number.isSafeInteger(orderDiscountCents) || orderDiscountCents < 0 || orderDiscountCents > 2147483647 ||
+        (orderDiscountCents > 0 && requestedBonusItems?.length)) {
+      return NextResponse.json({ error: 'Escolha de campanha inválida para a simulação.' }, { status: 400 });
+    }
+    let bonusItems: Awaited<ReturnType<typeof getBonusErpItems>> = [];
+    let salePriceTableId: number | null = null;
+    if (requestedBonusItems?.length) {
+      if (!clientId || !Number.isSafeInteger(clientId) || clientId < 1 ||
+          !orderTypeId || !Number.isSafeInteger(orderTypeId) || orderTypeId < 1) {
+        return NextResponse.json({ error: 'Informe o cliente e o tipo de pedido da venda para simular a bonificação.' }, { status: 400 });
+      }
+      salePriceTableId = await getPrimaryOrderPriceTable(clientId, orderTypeId);
+      if (!salePriceTableId) {
+        return NextResponse.json({ error: 'A venda está sem tabela de preços ativa.' }, { status: 400 });
+      }
+      const bonus = await getCampaignBonusOrderItems(salePriceTableId, requestedBonusItems);
+      if ('error' in bonus) return NextResponse.json({ error: bonus.error }, { status: 400 });
+      bonusItems = await getBonusErpItems(0, salePriceTableId, bonus.items);
+    }
+
     const invIds = Array.from(
       new Set(
         (items || [])
@@ -119,14 +143,19 @@ export async function POST(request: Request) {
     );
     const priceTableByInvId = new Map<number, { id: number; nrtabpre: string; descricao: string }>();
     if (clientId && Number.isFinite(clientId) && clientId > 0 && orderTypeId && Number.isFinite(orderTypeId) && orderTypeId > 0 && invIds.length > 0) {
-      const [clientLinks, typeLinks] = await Promise.all([
-        prisma.clientPriceTable.findMany({ where: { clientId: Math.trunc(clientId) }, select: { priceTableId: true } }),
-        prisma.orderTypePriceTable.findMany({ where: { orderTypeId: Math.trunc(orderTypeId) }, select: { priceTableId: true } }),
-      ]);
-      const clientPtIds = new Set(clientLinks.map((l) => Number(l.priceTableId)));
-      const allowedPtIds = Array.from(
-        new Set(typeLinks.map((l) => Number(l.priceTableId)).filter((id) => clientPtIds.has(id)))
-      ).filter((n) => Number.isFinite(n) && n > 0);
+      let allowedPtIds: number[];
+      if (salePriceTableId) {
+        allowedPtIds = [salePriceTableId];
+      } else {
+        const [clientLinks, typeLinks] = await Promise.all([
+          prisma.clientPriceTable.findMany({ where: { clientId: Math.trunc(clientId) }, select: { priceTableId: true } }),
+          prisma.orderTypePriceTable.findMany({ where: { orderTypeId: Math.trunc(orderTypeId) }, select: { priceTableId: true } }),
+        ]);
+        const clientPtIds = new Set(clientLinks.map((l) => Number(l.priceTableId)));
+        allowedPtIds = Array.from(
+          new Set(typeLinks.map((l) => Number(l.priceTableId)).filter((id) => clientPtIds.has(id)))
+        ).filter((n) => Number.isFinite(n) && n > 0);
+      }
       if (allowedPtIds.length > 0) {
         const rows = await prisma.priceTableItem.findMany({
           where: { priceTableId: { in: allowedPtIds }, inventoryItemId: { in: invIds } },
@@ -178,6 +207,7 @@ export async function POST(request: Request) {
           code: "SIMULACAO", // Dummy code
           customerDoc: customerDocRaw.replace(/\D/g, ''),
           discountOrd: "0",
+          valueDiscountOrd: formatErpOrderDiscount(orderDiscountCents),
           deliveryDate: deliveryDate ? new Date(deliveryDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
           observ: notes || "Simulação via Portal (Novo Pedido)",
           entityDoc: entityDoc
@@ -202,15 +232,16 @@ export async function POST(request: Request) {
           orderId: 0,
           sku: item.sku || item.inventoryItem?.sku || "",
           quantity: item.quantity,
-          discountPct: formatDiscountPct(item.discountPct, body?.campaignDiscountApplied === true),
-          discountOrd: formatDiscountPct(item.discountPct, body?.campaignDiscountApplied === true),
+          discountPct: formatDiscountPct(item.discountPct),
+          discountOrd: formatDiscountPct(item.discountPct),
           discountValue: formatDiscountValue(item.discountValue),
           clientOrderNumber: item.clientOrderNumber || "",
           clientOrderItemNumber: item.clientOrderItemNumber || 0,
           deliveryDate: item.itemDeliveryDate ? new Date(item.itemDeliveryDate).toISOString().split('T')[0] : "",
           externalResin: item.externalResin ? "S" : "N",
           internalResin: item.internalResin ? "S" : "N"
-        }))
+        })),
+        orderitemcamp: bonusItems,
       }
     };
 

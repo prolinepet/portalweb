@@ -35,6 +35,7 @@ const MirrorOrderSchema = z.object({
   paymentTerms: z.string().trim().optional().nullable(),
   deliveryDate: z.string().trim().optional().nullable(),
   notes: z.string().trim().optional().nullable(),
+  campaignDiscount: z.number().nonnegative().optional(),
   entity: z
     .object({
       name: z.string().trim().optional().nullable(),
@@ -150,8 +151,10 @@ async function buildMirrorPdf(
     return { ...item, lineBase: base, lineTotal: item.lineTotal ?? base * (1 - (item.discountPct ?? 0) / 100) };
   });
   const subtotal = pricedItems.reduce((sum, item) => sum + item.lineBase, 0);
-  const total = pricedItems.reduce((sum, item) => sum + item.lineTotal, 0);
-  const discount = subtotal - total;
+  const itemsTotal = pricedItems.reduce((sum, item) => sum + item.lineTotal, 0);
+  const discount = subtotal - itemsTotal;
+  const campaignDiscount = input.campaignDiscount ?? 0;
+  const total = campaignDiscount ? Math.max(0, itemsTotal - campaignDiscount) : itemsTotal;
 
   let page = pdf.addPage([pageWidth, pageHeight]);
   let y = pageHeight - margin;
@@ -389,7 +392,7 @@ async function buildMirrorPdf(
     y = rowBottom;
   }
 
-  ensureSpace(35);
+  ensureSpace(campaignDiscount ? 50 : 35);
   y -= 10;
   const totalsX = tableX + tableW - 220;
   const drawTotalLine = (label: string, value: string) => {
@@ -401,6 +404,7 @@ async function buildMirrorPdf(
 
   drawTotalLine('Subtotal:', fmtCurrency(subtotal));
   drawTotalLine('Descontos:', fmtCurrency(discount));
+  if (campaignDiscount > 0) drawTotalLine('Desconto da campanha:', fmtCurrency(campaignDiscount));
   drawTotalLine('Total:', fmtCurrency(total));
 
   const pdfBytes = await pdf.save();

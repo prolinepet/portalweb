@@ -1,9 +1,60 @@
 import type { Prisma } from '@prisma/client';
 import { CAMPAIGN_BONUS_ORDER_TYPE, campaignItemValue, moneyCents } from './campaign-bonus';
-import { getPrimaryOrderPriceTable } from './order-price-table';
 import { prisma } from './prisma';
 
 export const campaignOrderEditMessage = 'As condições comerciais e os itens ficam vinculados à campanha aplicada.';
+export const campaignBonusIntegrationMessage = 'Envie o pedido de venda vinculado para integrar os itens da bonificação.';
+
+export const campaignErpSelect = {
+  orderDiscountCents: true,
+  salePriceTableId: true,
+  bonusOrderId: true,
+  bonusPriceTableId: true,
+  bonusOrder: {
+    select: {
+      id: true, status: true, erpOrderNumber: true,
+      items: { select: { sku: true, quantity: true, inventoryItem: { select: { sku: true } } } },
+    },
+  },
+} satisfies Prisma.SalesOrderCampaignUseSelect;
+
+type CampaignErpUse = Prisma.SalesOrderCampaignUseGetPayload<{ select: typeof campaignErpSelect }>;
+type BonusErpItem = { orderId: number; sku: string; quantity: number; priceTableCode: string };
+
+export function formatErpOrderDiscount(cents: number): string {
+  return cents > 0 ? (cents / 100).toFixed(2) : '0';
+}
+
+export function hasIntegratedErpOrder(order: { erpOrderNumber: string | null; status: string }): boolean {
+  return Boolean(order.erpOrderNumber || /^(INTEGRADO|INTEGRATED|EXPEDIDO|FATURADO)$/i.test(order.status.trim()));
+}
+
+export async function getBonusErpItems(
+  orderId: number,
+  priceTableId: number | null,
+  items: { sku?: string | null; quantity: number; inventoryItem?: { sku?: string | null } | null }[],
+): Promise<BonusErpItem[]> {
+  const table = priceTableId && await prisma.priceTable.findUnique({
+    where: { id: priceTableId },
+    select: { nrtabpre: true },
+  });
+  const priceTableCode = table ? table.nrtabpre.trim() : '';
+  if (!priceTableCode || !items.length) {
+    throw new Error('A bonificação está sem itens ou sem código de tabela de preço.');
+  }
+  return items.map(item => {
+    const sku = (item.sku || item.inventoryItem?.sku || '').trim();
+    if (!sku || !Number.isSafeInteger(item.quantity) || item.quantity <= 0) {
+      throw new Error('A bonificação contém item sem SKU ou quantidade válida.');
+    }
+    return { orderId, sku, quantity: item.quantity, priceTableCode };
+  });
+}
+
+export async function getSavedBonusErpItems(orderId: number, use: CampaignErpUse | null, includeIntegrated = false) {
+  if (!use?.bonusOrder || (!includeIntegrated && hasIntegratedErpOrder(use.bonusOrder))) return [];
+  return getBonusErpItems(orderId, use.bonusPriceTableId, use.bonusOrder.items);
+}
 
 export function findCampaignOrderUse(db: Prisma.TransactionClient, orderId: number) {
   return db.salesOrderCampaignUse.findFirst({
@@ -12,7 +63,7 @@ export function findCampaignOrderUse(db: Prisma.TransactionClient, orderId: numb
   });
 }
 
-export async function getCampaignBonusOrderItems(clientId: number, requested: unknown) {
+export async function getCampaignBonusOrderItems(priceTableId: number, requested: unknown) {
   if (!Array.isArray(requested) || requested.length === 0) {
     return { error: 'Selecione pelo menos um item para receber a bonificação.' } as const;
   }
@@ -32,9 +83,8 @@ export async function getCampaignBonusOrderItems(clientId: number, requested: un
     where: { codtipoped: CAMPAIGN_BONUS_ORDER_TYPE, situacao: 1, kind: 'BONIFICACAO' },
     select: { id: true },
   });
-  const priceTableId = orderType && await getPrimaryOrderPriceTable(clientId, orderType.id);
-  if (!orderType || !priceTableId) {
-    return { error: 'O cliente não tem tabela de bonificação vinculada ao tipo de pedido 2.' } as const;
+  if (!orderType) {
+    return { error: 'O tipo de pedido de bonificação 2 precisa estar ativo.' } as const;
   }
 
   const prices = await prisma.priceTableItem.findMany({
@@ -55,7 +105,7 @@ export async function getCampaignBonusOrderItems(clientId: number, requested: un
     },
   });
   if (prices.length !== quantities.size) {
-    return { error: 'Há itens indisponíveis na tabela de bonificação do cliente.' } as const;
+    return { error: 'Há itens indisponíveis na tabela de preços da venda.' } as const;
   }
 
   const items = prices.map(({ inventoryItemId, unitPrice, inventoryItem }) => {
@@ -65,7 +115,7 @@ export async function getCampaignBonusOrderItems(clientId: number, requested: un
     return { inventoryItemId, name, sku, unit, width, length, grammage, quantity, unitPrice, lineTotal };
   });
   if (items.some(item => !Number.isFinite(item.lineTotal) || moneyCents(item.lineTotal) <= 0)) {
-    return { error: 'Há itens sem valor válido na tabela de bonificação do cliente.' } as const;
+    return { error: 'Há itens sem valor válido na tabela de preços da venda.' } as const;
   }
   const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
   return { orderTypeId: orderType.id, priceTableId, items, subtotal } as const;

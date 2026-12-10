@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, Suspense } fr
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { duplicateOrderItemMessage, hasDuplicateOrderItems, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
-import { CAMPAIGN_BONUS_ORDER_TYPE, campaignDiscountCents, campaignItemValue, distributeCampaignDiscount, moneyCents } from "../../../../lib/campaign-bonus";
+import { campaignDiscountCents, campaignItemValue, moneyCents } from "../../../../lib/campaign-bonus";
 import { CampaignBonusOptions, type CampaignChoice } from "../components/CampaignBonusOptions";
 import { OrderItemPicker } from "../components/OrderItemPicker";
 
@@ -262,9 +262,6 @@ function NewSalesOrderContent() {
 
   const isFreePaymentTermsOrderType =
     selectedOrderType?.kind === 'BONIFICACAO' || selectedOrderType?.kind === 'AMOSTRA';
-  const campaignBonusOrderType = linkedOrderTypes.find(type =>
-    type.codtipoped === CAMPAIGN_BONUS_ORDER_TYPE && type.kind === 'BONIFICACAO',
-  );
 
   const getNextTempItemId = useCallback(() => {
     const nextId = nextTempItemIdRef.current;
@@ -657,9 +654,9 @@ function NewSalesOrderContent() {
         return;
       }
       if (campaignChoice.mode === 'ITEMS' && (
-        !campaignBonusOrderType || !campaignChoice.items.length || campaignItemsCents > moneyCents(activeCampaign.bonusValue)
+        !campaignChoice.items.length || campaignItemsCents > moneyCents(activeCampaign.bonusValue)
       )) {
-        alert('Selecione itens da tabela de bonificação dentro do bônus disponível.');
+        alert('Selecione itens da tabela de preços da venda dentro do bônus disponível.');
         return;
       }
       if (campaignChoice.mode === 'DISCOUNT' && !campaignDiscount) {
@@ -735,7 +732,7 @@ function NewSalesOrderContent() {
   const fmtInt = (n: number | undefined) => Math.round(n ?? 0).toLocaleString('pt-BR', { maximumFractionDigits: 0 });
 
   const handleSimulateTaxes = async () => {
-    const items = getItemsWithCampaignDiscount();
+    const items = order.items || [];
     if (items.length === 0) {
       alert('Adicione pelo menos um item para simular impostos.');
       return;
@@ -751,7 +748,12 @@ function NewSalesOrderContent() {
       const res = await fetch('/api/sales/orders/simulate-tax', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...order, items, campaignDiscountApplied: campaignDiscount > 0 })
+        body: JSON.stringify({
+          ...order, items, campaignDiscountCents: moneyCents(campaignDiscount),
+          campaignBonusItems: campaignChoice?.mode === 'ITEMS' && activeCampaign
+            ? campaignChoice.items.map(item => ({ inventoryItemId: item.inventoryItem.id, quantity: item.quantity }))
+            : [],
+        })
       });
       
       if (!res.ok) {
@@ -775,7 +777,7 @@ function NewSalesOrderContent() {
       alert('Informe o nome do cliente');
       return;
     }
-    const items = getItemsWithCampaignDiscount();
+    const items = order.items || [];
     if (items.length === 0) {
       alert('Adicione pelo menos um item para gerar o PDF.');
       return;
@@ -893,6 +895,7 @@ function NewSalesOrderContent() {
         paymentTerms: order.paymentTerms ?? null,
         deliveryDate: order.deliveryDate ?? null,
         notes: order.notes ?? null,
+        campaignDiscount,
         entity: sessionEntity ? { name: sessionEntity.name, cnpj: sessionEntity.cnpj } : null,
         logo,
         thumbs,
@@ -1055,14 +1058,6 @@ function NewSalesOrderContent() {
   const campaignDiscount = campaignChoice?.mode === 'DISCOUNT' ? availableCampaignDiscount : 0;
   const campaignItemsCents = moneyCents(campaignChoice?.items.reduce((sum, item) => sum + campaignItemValue(item), 0) ?? 0);
   const globalTotalNoTax = campaignDiscount ? Math.max(0, globalNetBeforeCampaign - campaignDiscount) : globalNetBeforeCampaign;
-
-  function getItemsWithCampaignDiscount() {
-    if (!campaignDiscount) return globalItems;
-    const percentages = distributeCampaignDiscount(globalItems.map(item => ({
-      base: lineBase(item), lineTotal: Math.max(0, lineBase(item) - lineDiscount(item)), discountPct: item.discountPct,
-    })), moneyCents(campaignDiscount));
-    return globalItems.map((item, index) => ({ ...item, discountPct: percentages[index] }));
-  }
 
   useEffect(() => {
     setSelectedCampaignChoice(null);
@@ -1386,7 +1381,7 @@ function NewSalesOrderContent() {
                 {order.customerId && moneyCents(activeCampaign.bonusValue) > 0 && (
                   <CampaignBonusOptions key={`${order.customerId}:${activeCampaign.campaignCode}`}
                     bonusValue={activeCampaign.bonusValue} discountValue={availableCampaignDiscount}
-                    clientId={order.customerId} orderTypeId={campaignBonusOrderType?.id}
+                    clientId={order.customerId} orderTypeId={selectedOrderType?.id}
                     choice={campaignChoice}
                     onChange={choice => setSelectedCampaignChoice(choice ? { code: activeCampaign.campaignCode, choice } : null)} />
                 )}

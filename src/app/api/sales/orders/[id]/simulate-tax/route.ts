@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
+import { campaignErpSelect, formatErpOrderDiscount, getSavedBonusErpItems } from '../../../../../../lib/sales-order-campaign-use';
 
 function formatDiscountPct(v: any, campaign = false): string {
   const n = Number(v ?? 0);
@@ -66,7 +67,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       include: {
         entity: true,
         client: true,
-        campaignUse: { select: { bonusOrderId: true, salePriceTableId: true } },
+        campaignUse: { select: campaignErpSelect },
         campaignOrigin: { select: { bonusPriceTableId: true } },
         items: {
           include: {
@@ -208,6 +209,10 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       }
     }
 
+    const bonusItems = await getSavedBonusErpItems(order.id, order.campaignUse, true);
+    const orderDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
+    const legacyCampaignDiscount = Boolean(order.campaignUse && !order.campaignUse.bonusOrderId && !orderDiscountCents);
+
     // Construct Payload
     const payload = {
       route: integrationRoute,
@@ -224,6 +229,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           code: order.code,
           customerDoc: customerDocRaw.replace(/\D/g, ''),
           discountOrd: "0",
+          valueDiscountOrd: formatErpOrderDiscount(orderDiscountCents),
           deliveryDate: order.deliveryDate ? order.deliveryDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
           observ: order.notes || "Simulação via Portal",
           entityDoc: entityDoc
@@ -242,15 +248,16 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           orderId: order.id,
           sku: item.sku || item.inventoryItem?.sku || "",
           quantity: item.quantity,
-          discountPct: formatDiscountPct(item.discountPct, Boolean(order.campaignUse && !order.campaignUse.bonusOrderId)),
-          discountOrd: formatDiscountPct(item.discountPct, Boolean(order.campaignUse && !order.campaignUse.bonusOrderId)),
+          discountPct: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
+          discountOrd: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
           discountValue: formatDiscountValue((item as any)?.discountValue),
           clientOrderNumber: item.clientOrderNumber || "",
           clientOrderItemNumber: item.clientOrderItemNumber || 0,
           deliveryDate: item.itemDeliveryDate ? item.itemDeliveryDate.toISOString().split('T')[0] : "",
           externalResin: item.externalResin ? "S" : "N",
           internalResin: item.internalResin ? "S" : "N"
-        }))
+        })),
+        orderitemcamp: bonusItems,
       }
     };
 

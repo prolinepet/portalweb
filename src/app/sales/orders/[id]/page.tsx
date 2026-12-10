@@ -73,11 +73,12 @@ type SalesOrder = {
     campaignDescription: string;
     availableCents: number;
     usedCents: number;
+    orderDiscountCents: number;
     bonusOrder?: { id: number; code: string } | null;
   } | null;
   campaignOrigin?: {
     campaignDescription: string;
-    order: { id: number; code: string };
+    order: { id: number; code: string; status: string; erpOrderNumber?: string | null };
   } | null;
 };
 
@@ -374,6 +375,10 @@ export default function SalesOrderMaintenancePage() {
   }, [isCpfCustomer, isSelfCustomer]);
 
   const hasCampaignUse = Boolean(order?.campaignUse || order?.campaignOrigin);
+  const campaignSale = order?.campaignOrigin?.order;
+  const sendsWithSale = Boolean(campaignSale && !campaignSale.erpOrderNumber &&
+    !/^(INTEGRADO|INTEGRATED|EXPEDIDO|FATURADO)$/i.test(campaignSale.status.trim()));
+  const canSendToErp = !sendsWithSale && isEditableStatus(order?.status);
   const canEditOrder = !hasCampaignUse && isEditableStatus(order?.status);
   const effectiveOrderTypeId =
     hdrDraft.orderTypeId != null
@@ -668,6 +673,7 @@ export default function SalesOrderMaintenancePage() {
         paymentTerms: order.paymentTerms ?? null,
         deliveryDate: order.deliveryDate ?? null,
         notes: order.notes ?? null,
+        campaignDiscount: (order.campaignUse?.orderDiscountCents ?? 0) / 100,
         entity: order.entity ? { name: order.entity.name, cnpj: order.entity.cnpj } : null,
         logo,
         thumbs,
@@ -1312,7 +1318,7 @@ export default function SalesOrderMaintenancePage() {
                         </svg>
                       )}
                     </button>
-                    <button className={`${ICON_BTN} ${integrating || !isEditableStatus(order?.status) || isHeaderEditing ? 'opacity-50 cursor-not-allowed' : ''}`} title="Enviar para ERP" aria-label="Enviar para ERP" disabled={integrating || !isEditableStatus(order?.status) || isHeaderEditing} style={{ opacity: integrating || !isEditableStatus(order?.status) || isHeaderEditing ? 0.5 : 1, pointerEvents: integrating || !isEditableStatus(order?.status) || isHeaderEditing ? 'none' : 'auto' }} onClick={async () => {
+                    <button className={`${ICON_BTN} ${integrating || !canSendToErp || isHeaderEditing ? 'opacity-50 cursor-not-allowed' : ''}`} title={sendsWithSale ? 'Envie o pedido de venda vinculado' : 'Enviar para ERP'} aria-label="Enviar para ERP" disabled={integrating || !canSendToErp || isHeaderEditing} onClick={async () => {
                   if (!order) return;
                   if (!confirm('Confirma enviar este pedido para o ERP?')) return;
                   setIntegrating(true);

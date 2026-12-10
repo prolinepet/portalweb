@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
+import {
+  campaignBonusIntegrationMessage, campaignErpSelect, formatErpOrderDiscount, getSavedBonusErpItems, hasIntegratedErpOrder,
+} from '../../../../../../lib/sales-order-campaign-use';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
   const g = global as any;
@@ -86,8 +89,10 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
         include: {
           entity: true,
           client: true,
-          campaignUse: { select: { bonusOrderId: true, salePriceTableId: true } },
-          campaignOrigin: { select: { bonusPriceTableId: true } },
+          campaignUse: { select: campaignErpSelect },
+          campaignOrigin: { select: {
+            bonusPriceTableId: true, order: { select: { status: true, erpOrderNumber: true } },
+          } },
           items: {
             include: {
               inventoryItem: true
@@ -98,6 +103,10 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
 
       if (!order) {
         return NextResponse.json({ error: 'Pedido não encontrado' }, { status: 404 });
+      }
+      if (resource !== 'checkPedidoExiste' && order.campaignOrigin &&
+          (!hasIntegratedErpOrder(order.campaignOrigin.order) || hasIntegratedErpOrder(order))) {
+        return NextResponse.json({ error: campaignBonusIntegrationMessage }, { status: 409 });
       }
 
       const customerDocRaw = order.client?.doc || order.customerDoc || '';
@@ -239,6 +248,9 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
         method: "POST",
         params: {},
       };
+      const bonusItems = resource === 'checkPedidoExiste' ? [] : await getSavedBonusErpItems(order.id, order.campaignUse);
+      const orderDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
+      const legacyCampaignDiscount = Boolean(order.campaignUse && !order.campaignUse.bonusOrderId && !orderDiscountCents);
 
       if (resource === 'checkPedidoExiste') {
         const erpOrderNumber = String((order as any)?.erpOrderNumber || '').trim();
@@ -265,6 +277,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
             customerDoc: customerDocRaw.replace(/\D/g, ''),
             triangularCustomerDoc: order.triangularCustomerDoc ? order.triangularCustomerDoc.replace(/\D/g, '') : "",
             discountOrd: "0",
+            valueDiscountOrd: formatErpOrderDiscount(orderDiscountCents),
             deliveryDate: order.deliveryDate ? order.deliveryDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
             observ: order.notes || "Integração via Portal",
             entityDoc: entityDoc
@@ -278,8 +291,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
               orderId: order.id,
               sku: item.sku || item.inventoryItem?.sku || "",
               quantity: item.quantity,
-              discountPct: formatDiscountPct(item.discountPct, Boolean(order.campaignUse && !order.campaignUse.bonusOrderId)),
-              discountOrd: formatDiscountPct(item.discountPct, Boolean(order.campaignUse && !order.campaignUse.bonusOrderId)),
+              discountPct: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
+              discountOrd: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
               discountValue: formatDiscountValue((item as any)?.discountValue),
               clientOrderNumber: item.clientOrderNumber || "",
               clientOrderItemNumber: item.clientOrderItemNumber || 0,
@@ -287,7 +300,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
               externalResin: item.externalResin ? "S" : "N",
               internalResin: item.internalResin ? "S" : "N"
             };
-          })
+          }),
+          orderitemcamp: bonusItems,
         };
       }
 
@@ -384,52 +398,65 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       // Update Order
       // Logic modified: If status changes, create new history. If status is same, update latest history.
       if (resource !== 'checkPedidoExiste') {
-        if (newStatus !== order.status) {
-            const updateData: any = {
-                status: newStatus,
-                statusHistory: {
-                    create: {
-                        status: newStatus,
-                        messages: messages
-                    }
-                }
-            };
+        await prisma.$transaction(async tx => {
+          if (newStatus !== order.status) {
+              const updateData: any = {
+                  status: newStatus,
+                  statusHistory: {
+                      create: {
+                          status: newStatus,
+                          messages: messages
+                      }
+                  }
+              };
 
-            if (newStatus === 'Integrado' && erpOrderNumber) {
-                updateData.erpOrderNumber = erpOrderNumber;
-            }
+              if (newStatus === 'Integrado' && erpOrderNumber) {
+                  updateData.erpOrderNumber = erpOrderNumber;
+              }
 
-            await prisma.salesOrder.update({
-                where: { id: order.id },
-                data: updateData
+              await tx.salesOrder.update({
+                  where: { id: order.id },
+                  data: updateData
+              });
+          } else {
+              // Status unchanged
+              const lastHistory = await tx.salesOrderStatusHistory.findFirst({
+                  where: { orderId: order.id },
+                  orderBy: { changedAt: 'desc' }
+              });
+
+              if (lastHistory) {
+                  // Update existing history record
+                  await tx.salesOrderStatusHistory.update({
+                      where: { id: lastHistory.id },
+                      data: {
+                          changedAt: new Date(),
+                          messages: messages
+                      }
+                  });
+              } else {
+                  // No history exists (edge case), create one
+                  await tx.salesOrderStatusHistory.create({
+                      data: {
+                          orderId: order.id,
+                          status: newStatus,
+                          messages: messages
+                      }
+                  });
+              }
+          }
+          if (hasInfo && !hasError && bonusItems.length && order.campaignUse?.bonusOrderId) {
+            const bonusErpOrderNumber = String(data?.bonusErpOrderNumber ?? '').trim();
+            await tx.salesOrder.update({
+              where: { id: order.campaignUse.bonusOrderId },
+              data: {
+                status: 'Integrado',
+                ...(bonusErpOrderNumber ? { erpOrderNumber: bonusErpOrderNumber } : {}),
+                statusHistory: { create: { status: 'Integrado', messages: [`Bonificação enviada com a venda ${order.code}.`] } },
+              },
             });
-        } else {
-            // Status unchanged
-            const lastHistory = await prisma.salesOrderStatusHistory.findFirst({
-                where: { orderId: order.id },
-                orderBy: { changedAt: 'desc' }
-            });
-    
-            if (lastHistory) {
-                // Update existing history record
-                await prisma.salesOrderStatusHistory.update({
-                    where: { id: lastHistory.id },
-                    data: {
-                        changedAt: new Date(),
-                        messages: messages
-                    }
-                });
-            } else {
-                // No history exists (edge case), create one
-                await prisma.salesOrderStatusHistory.create({
-                    data: {
-                        orderId: order.id,
-                        status: newStatus,
-                        messages: messages
-                    }
-                });
-            }
-        }
+          }
+        });
       }
 
       if (resource === 'checkPedidoExiste') {

@@ -3,7 +3,7 @@ import { prisma } from '../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/auth';
 import { duplicateOrderItemMessage, hasDuplicateOrderItems } from '../../../../lib/sales-order-item-duplicates';
-import { campaignDiscountCents, distributeCampaignDiscount, moneyCents } from '../../../../lib/campaign-bonus';
+import { campaignDiscountCents, moneyCents } from '../../../../lib/campaign-bonus';
 import { getBestPromotionalCampaignForOrder } from '../../../../lib/promotional-campaigns';
 import { getPrimaryOrderPriceTable } from '../../../../lib/order-price-table';
 import { getCampaignBonusOrderItems } from '../../../../lib/sales-order-campaign-use';
@@ -956,7 +956,7 @@ export async function POST(request: Request) {
       }
 
       const bonus = campaignUse.mode === 'ITEMS'
-        ? await getCampaignBonusOrderItems(clientId, campaignUse.items)
+        ? await getCampaignBonusOrderItems(tableId, campaignUse.items)
         : null;
       if (bonus && 'error' in bonus) return NextResponse.json({ error: bonus.error }, { status: 400 });
       const usedCents = bonus ? moneyCents(bonus.subtotal) : campaignDiscountCents(campaign.bonusValue, total);
@@ -965,13 +965,6 @@ export async function POST(request: Request) {
       }
 
       const discount = bonus ? 0 : usedCents / 100;
-      const percentages = distributeCampaignDiscount(saleLines, bonus ? 0 : usedCents);
-      const saleItems = normalizedItems.map((item, index) => ({
-        ...item,
-        discountPct: percentages[index],
-        lineTotal: Math.max(0, item.lineTotal - saleLines[index].base * (percentages[index] - item.discountPct) / 100),
-      }));
-
       for (let attempt = 0; attempt < 5; attempt++) {
         try {
           const created = await prisma.$transaction(async tx => {
@@ -981,7 +974,6 @@ export async function POST(request: Request) {
                 code: await generateNextSalesOrderCode(tx),
                 discountTotal: discountTotal + discount,
                 total: Math.max(0, total - discount),
-                items: { create: saleItems },
               },
               select: { id: true },
             });
@@ -1001,7 +993,7 @@ export async function POST(request: Request) {
               data: {
                 orderId: sale.id, requestId: campaignRequestId, salePriceTableId: tableId,
                 bonusOrderId: bonusOrder?.id, bonusPriceTableId: bonus?.priceTableId,
-                availableCents, usedCents,
+                availableCents, usedCents, orderDiscountCents: bonus ? 0 : usedCents,
                 campaignCode: campaign.campaignCode, campaignDescription: campaign.campaignDescription,
               },
             });

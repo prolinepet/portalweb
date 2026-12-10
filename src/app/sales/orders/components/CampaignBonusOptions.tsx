@@ -76,7 +76,7 @@ export function CampaignBonusOptions({
             onClick={() => { setPickerOpen(false); setItemError(''); onChange(null); }}>Limpar escolha</button>
         )}
       </div>
-      {!orderTypeId && <p className="text-xs text-gray-500">O cliente precisa de uma tabela vinculada ao tipo de bonificação 2.</p>}
+      {!orderTypeId && <p className="text-xs text-gray-500">Selecione o tipo de pedido da venda para buscar os itens.</p>}
       {choice?.mode === 'DISCOUNT' && <p>Desconto de campanha no total do pedido {currency(discountValue)}</p>}
       {choice?.mode === 'ITEMS' && (
         <div className="space-y-2">
@@ -90,7 +90,7 @@ export function CampaignBonusOptions({
                   if (items.some(selected => selected.inventoryItem.id === inventoryItem.id)) {
                     setItemError('Este item já está na bonificação. Ajuste a quantidade na lista.');
                   } else if (!(moneyCents(campaignItemValue(item)) > 0)) {
-                    setItemError('Este item não tem valor válido na tabela de bonificação.');
+                    setItemError('Este item não tem valor válido na tabela de preços da venda.');
                   } else {
                     onChange({ mode: 'ITEMS', items: [...items, item] });
                     setPickerOpen(false);
