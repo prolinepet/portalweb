@@ -226,10 +226,7 @@ function NewSalesOrderContent() {
   const [linkedOrderTypesLoading, setLinkedOrderTypesLoading] = useState(false);
   const [paymentTermsOptions, setPaymentTermsOptions] = useState<any[]>([]);
   const [paymentTermsLoading, setPaymentTermsLoading] = useState(false);
-  const [promotionalCampaign, setPromotionalCampaign] = useState<PromotionalCampaignResult | null>(null);
-  const [promotionalCampaignLoading, setPromotionalCampaignLoading] = useState(false);
   const [selectedCampaignChoice, setSelectedCampaignChoice] = useState<{ code: string; choice: CampaignChoice } | null>(null);
-  const [campaignPreviewPayload, setCampaignPreviewPayload] = useState<object | null>(null);
   const [currentDate, setCurrentDate] = useState('');
   const [sessionEntity, setSessionEntity] = useState<{ id: number; name: string; cnpj: string } | null>(null);
   const [showFeaturesFor, setShowFeaturesFor] = useState<number | null>(null);
@@ -732,6 +729,10 @@ function NewSalesOrderContent() {
   const fmtInt = (n: number | undefined) => Math.round(n ?? 0).toLocaleString('pt-BR', { maximumFractionDigits: 0 });
 
   const handleSimulateTaxes = async () => {
+    if (campaignChoice && !activeCampaign) {
+      alert('Aguarde a atualização da campanha ou limpe a escolha antes de simular.');
+      return;
+    }
     const items = order.items || [];
     if (items.length === 0) {
       alert('Adicione pelo menos um item para simular impostos.');
@@ -773,6 +774,10 @@ function NewSalesOrderContent() {
   };
 
   const handleMirrorPdf = async () => {
+    if (campaignChoice && !activeCampaign) {
+      alert('Aguarde a atualização da campanha ou limpe a escolha antes de gerar o espelho.');
+      return;
+    }
     if (!order.customerName) {
       alert('Informe o nome do cliente');
       return;
@@ -1048,12 +1053,30 @@ function NewSalesOrderContent() {
     };
   }, [order.customerDoc, order.customerId, order.items, order.orderTypeId, order.paymentTerms, selectedOrderType]);
 
-  const activeCampaign = campaignPreviewPayload === promotionalCampaignPayload && !isFreePaymentTermsOrderType
-    ? promotionalCampaign
+  const [campaignPreview, setCampaignPreview] = useState<{
+    payload: typeof promotionalCampaignPayload;
+    campaign: PromotionalCampaignResult | null;
+  } | null>(null);
+  const [failedCampaignPayload, setFailedCampaignPayload] = useState<typeof promotionalCampaignPayload | null>(null);
+  const [campaignRetry, setCampaignRetry] = useState(0);
+
+  const hasCampaignInput = Boolean(order.customerId && order.orderTypeId && selectedOrderType?.codtipoped &&
+    promotionalCampaignPayload.items.length && !isFreePaymentTermsOrderType);
+  const hasCurrentCampaignPreview = hasCampaignInput && campaignPreview?.payload === promotionalCampaignPayload;
+  const campaignHasError = hasCampaignInput && failedCampaignPayload === promotionalCampaignPayload;
+  const campaignIsUpdating = hasCampaignInput && !hasCurrentCampaignPreview && !campaignHasError;
+  const lastCampaignPayload = campaignPreview?.payload;
+  // Keep the campaign controls mounted while rechecking the same customer's order.
+  const displayedCampaign = hasCampaignInput && lastCampaignPayload &&
+    lastCampaignPayload.customerId === order.customerId &&
+    lastCampaignPayload.customerDoc === promotionalCampaignPayload.customerDoc &&
+    lastCampaignPayload.orderTypeId === order.orderTypeId
+    ? campaignPreview?.campaign ?? null
     : null;
+  const activeCampaign = hasCurrentCampaignPreview ? displayedCampaign : null;
   const campaignChoice = selectedCampaignChoice?.choice ?? null;
-  const availableCampaignDiscount = activeCampaign
-    ? campaignDiscountCents(activeCampaign.bonusValue, globalNetBeforeCampaign) / 100
+  const availableCampaignDiscount = displayedCampaign
+    ? campaignDiscountCents(displayedCampaign.bonusValue, globalNetBeforeCampaign) / 100
     : 0;
   const campaignDiscount = campaignChoice?.mode === 'DISCOUNT' ? availableCampaignDiscount : 0;
   const campaignItemsCents = moneyCents(campaignChoice?.items.reduce((sum, item) => sum + campaignItemValue(item), 0) ?? 0);
@@ -1068,18 +1091,14 @@ function NewSalesOrderContent() {
   }, [campaignChoice?.mode, promotionalCampaignPayload]);
 
   useEffect(() => {
-    const hasRequiredHeader = Boolean(order.customerId && order.orderTypeId && selectedOrderType?.codtipoped);
-    const hasItems = (order.items || []).length > 0;
-    if (!hasRequiredHeader || !hasItems) {
-      setPromotionalCampaign(null);
+    if (!hasCampaignInput) {
+      setCampaignPreview(null);
       setSelectedCampaignChoice(null);
-      setPromotionalCampaignLoading(false);
       return;
     }
 
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      setPromotionalCampaignLoading(true);
       try {
         const res = await fetch('/api/sales/orders/promotional-campaign', {
           method: 'POST',
@@ -1087,24 +1106,18 @@ function NewSalesOrderContent() {
           body: JSON.stringify(promotionalCampaignPayload),
           signal: controller.signal,
         });
-        const data = await res.json().catch(() => null as any);
+        const data = await res.json();
         if (!res.ok) {
           throw new Error(data?.error || 'Falha ao calcular campanha');
         }
         if (controller.signal.aborted) return;
-        const next = data?.promotionalCampaign ?? null;
+        const next: PromotionalCampaignResult | null = data?.promotionalCampaign ?? null;
         setSelectedCampaignChoice(previous => previous?.code === next?.campaignCode ? previous : null);
-        setPromotionalCampaign(next);
-        setCampaignPreviewPayload(promotionalCampaignPayload);
-      } catch (err: any) {
+        setCampaignPreview({ payload: promotionalCampaignPayload, campaign: next });
+      } catch (err) {
         if (controller.signal.aborted) return;
         console.error(err);
-        setPromotionalCampaign(null);
-        setCampaignPreviewPayload(promotionalCampaignPayload);
-      } finally {
-        if (!controller.signal.aborted) {
-          setPromotionalCampaignLoading(false);
-        }
+        setFailedCampaignPayload(promotionalCampaignPayload);
       }
     }, 250);
 
@@ -1112,7 +1125,7 @@ function NewSalesOrderContent() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [order.customerId, order.items, order.orderTypeId, promotionalCampaignPayload, selectedOrderType]);
+  }, [hasCampaignInput, promotionalCampaignPayload, campaignRetry]);
 
   return (
     <div className="space-y-2">
@@ -1365,25 +1378,32 @@ function NewSalesOrderContent() {
           </div>
         </div>
 
-        {/* Itens */}
+        {/* Campanhas */}
         <div className="border rounded bg-white">
           <div className="px-3 py-2 border-b flex items-center gap-2">
             <span className="text-sm text-gray-700">Campanhas</span>
+            <span role="status" className="ml-auto min-h-4 text-xs text-gray-600">
+              {campaignIsUpdating ? 'Atualizando campanha…' : campaignHasError ? 'Falha ao atualizar a campanha.' : ''}
+            </span>
+            {campaignHasError && (
+              <button type="button" className="text-xs underline" onClick={() => {
+                setFailedCampaignPayload(null);
+                setCampaignRetry(attempt => attempt + 1);
+              }}>Tentar novamente</button>
+            )}
           </div>
           <div className="px-3 py-3 text-sm text-gray-800">
-            {promotionalCampaignLoading ? (
-              <div className="text-gray-500">Calculando campanha elegível...</div>
-            ) : activeCampaign ? (
+            {displayedCampaign ? (
               <>
                 <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
-                  Campanha: {activeCampaign.campaignDescription} - Valor Bônus {fmtCurrency(activeCampaign.bonusValue)}
+                  Campanha: {displayedCampaign.campaignDescription} - Valor Bônus {fmtCurrency(displayedCampaign.bonusValue)}
                 </div>
-                {order.customerId && moneyCents(activeCampaign.bonusValue) > 0 && (
-                  <CampaignBonusOptions key={`${order.customerId}:${activeCampaign.campaignCode}`}
-                    bonusValue={activeCampaign.bonusValue} discountValue={availableCampaignDiscount}
+                {order.customerId && moneyCents(displayedCampaign.bonusValue) > 0 && (
+                  <CampaignBonusOptions key={`${order.customerId}:${order.orderTypeId}:${displayedCampaign.campaignCode}`}
+                    bonusValue={displayedCampaign.bonusValue} discountValue={availableCampaignDiscount}
                     clientId={order.customerId} orderTypeId={selectedOrderType?.id}
                     choice={campaignChoice}
-                    onChange={choice => setSelectedCampaignChoice(choice ? { code: activeCampaign.campaignCode, choice } : null)} />
+                    onChange={choice => setSelectedCampaignChoice(choice ? { code: displayedCampaign.campaignCode, choice } : null)} />
                 )}
               </>
             ) : campaignChoice ? (
@@ -1391,9 +1411,9 @@ function NewSalesOrderContent() {
                 <span>Campanha indisponível para o pedido atual.</span>
                 <button type="button" className="text-xs underline" onClick={() => setSelectedCampaignChoice(null)}>Limpar escolha</button>
               </div>
-            ) : (
+            ) : !campaignIsUpdating && !campaignHasError ? (
               <div className="text-gray-500">Nenhuma campanha elegível encontrada.</div>
-            )}
+            ) : <div className="min-h-5" />}
           </div>
         </div>
 

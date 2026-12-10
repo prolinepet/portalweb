@@ -53,7 +53,7 @@ export function CampaignBonusOptions({
   return (
     <div className="mt-2 space-y-2">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-        <strong>Total bônus disponível {currency(bonusValue)}</strong>
+        <strong className="tabular-nums">Total bônus disponível {currency(bonusValue)}</strong>
         <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <legend className="sr-only">O que deseja fazer com esse bônus?</legend>
           <span aria-hidden="true">O que deseja fazer com esse bônus?</span>
@@ -149,11 +149,14 @@ export function CampaignBonusOptions({
               <div className="flex flex-wrap justify-end gap-x-4 gap-y-1 border-t p-2 text-xs">
                 <span>Total {currency(itemsValue / 100)}</span>
                 <span>Total peso {weight(items.reduce((sum, item) => sum + campaignItemWeight(item), 0))} kg</span>
-                {!exceedsBonus && <span>Saldo {currency((available - itemsValue) / 100)}</span>}
+                <span role="status" className={exceedsBonus ? 'text-red-700' : undefined}>
+                  {exceedsBonus
+                    ? `Os itens excedem o bônus em ${currency((itemsValue - available) / 100)}.`
+                    : `Saldo ${currency((available - itemsValue) / 100)}`}
+                </span>
               </div>
             </div>
           )}
-          {exceedsBonus && <p className="text-xs text-red-700" role="alert">Os itens excedem o bônus em {currency((itemsValue - available) / 100)}.</p>}
         </div>
       )}
     </div>
