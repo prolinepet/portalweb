@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { duplicateOrderItemMessage, hasDuplicateOrderItems, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
 import { campaignDiscountCents, campaignItemValue, moneyCents } from "../../../../lib/campaign-bonus";
+import type { PromotionalCampaignResult } from "../../../../lib/promotional-campaigns";
 import { CampaignBonusOptions, type CampaignChoice } from "../components/CampaignBonusOptions";
 import { OrderItemPicker } from "../components/OrderItemPicker";
 
@@ -72,16 +73,6 @@ type SalesOrder = {
   total: number;
   items?: OrderItem[];
   promotionalCampaign?: PromotionalCampaignResult | null;
-};
-
-type PromotionalCampaignResult = {
-  campaignCode: string;
-  campaignDescription: string;
-  bonusValue: number;
-  eligibleValue: number;
-  eligibleWeight: number;
-  discountType: number;
-  discountTypeValue: number;
 };
 
 import { SalesOrderItemCard, SalesOrderItemRow, supportsSheetDims, supportsCoreDims } from "../components/SalesOrderItemRow";
@@ -683,7 +674,8 @@ function NewSalesOrderContent() {
           notes: order.notes ?? null,
           campaignUse: campaignChoice && activeCampaign ? {
             requestId: campaignRequestId.current,
-            campaignCode: activeCampaign.campaignCode,
+            campaignCodes: activeCampaign.campaigns.map(campaign => campaign.campaignCode),
+            availableCents: moneyCents(activeCampaign.bonusValue),
             mode: campaignChoice.mode,
             items: campaignChoice.items.map(item => ({ inventoryItemId: item.inventoryItem.id, quantity: item.quantity })),
           } : null,
@@ -1074,6 +1066,7 @@ function NewSalesOrderContent() {
     ? campaignPreview?.campaign ?? null
     : null;
   const activeCampaign = hasCurrentCampaignPreview ? displayedCampaign : null;
+  const displayedCampaignKey = displayedCampaign ? JSON.stringify(displayedCampaign.campaigns.map(entry => entry.campaignCode)) : null;
   const campaignChoice = selectedCampaignChoice?.choice ?? null;
   const availableCampaignDiscount = displayedCampaign
     ? campaignDiscountCents(displayedCampaign.bonusValue, globalNetBeforeCampaign) / 100
@@ -1112,7 +1105,8 @@ function NewSalesOrderContent() {
         }
         if (controller.signal.aborted) return;
         const next: PromotionalCampaignResult | null = data?.promotionalCampaign ?? null;
-        setSelectedCampaignChoice(previous => previous?.code === next?.campaignCode ? previous : null);
+        const nextKey = next ? JSON.stringify(next.campaigns.map(entry => entry.campaignCode)) : null;
+        setSelectedCampaignChoice(previous => previous?.code === nextKey ? previous : null);
         setCampaignPreview({ payload: promotionalCampaignPayload, campaign: next });
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -1396,14 +1390,15 @@ function NewSalesOrderContent() {
             {displayedCampaign ? (
               <>
                 <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
-                  Campanha: {displayedCampaign.campaignDescription} - Valor Bônus {fmtCurrency(displayedCampaign.bonusValue)}
+                  {displayedCampaign.campaigns.length === 1 ? 'Campanha: ' : ''}
+                  {displayedCampaign.campaignDescription} - Valor Bônus {fmtCurrency(displayedCampaign.bonusValue)}
                 </div>
                 {order.customerId && moneyCents(displayedCampaign.bonusValue) > 0 && (
-                  <CampaignBonusOptions key={`${order.customerId}:${order.orderTypeId}:${displayedCampaign.campaignCode}`}
+                  <CampaignBonusOptions key={`${order.customerId}:${order.orderTypeId}:${displayedCampaignKey}`}
                     bonusValue={displayedCampaign.bonusValue} discountValue={availableCampaignDiscount}
                     clientId={order.customerId} orderTypeId={selectedOrderType?.id}
                     choice={campaignChoice}
-                    onChange={choice => setSelectedCampaignChoice(choice ? { code: displayedCampaign.campaignCode, choice } : null)} />
+                    onChange={choice => setSelectedCampaignChoice(choice && displayedCampaignKey ? { code: displayedCampaignKey, choice } : null)} />
                 )}
               </>
             ) : campaignChoice ? (

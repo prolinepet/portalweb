@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
-import { getBestPromotionalCampaignForOrder } from '../../../../../lib/promotional-campaigns';
+import { getPromotionalCampaignsForOrder } from '../../../../../lib/promotional-campaigns';
 import { campaignOrderEditMessage, findCampaignOrderUse } from '../../../../../lib/sales-order-campaign-use';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
@@ -121,7 +121,7 @@ export async function GET(_: Request, props: { params: Promise<{ id: string }> }
 
     const promotionalCampaign = order.campaignUse || order.campaignOrigin
       ? null
-      : await getBestPromotionalCampaignForOrder(order);
+      : await getPromotionalCampaignsForOrder(order);
 
     let history: any[] = [];
     try {

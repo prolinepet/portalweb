@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
-import { formatErpOrderDiscount, getBonusErpItems, getCampaignBonusOrderItems } from '../../../../../lib/sales-order-campaign-use';
+import { campaignOrderNetValue, moneyCents } from '../../../../../lib/campaign-bonus';
+import { formatErpOrderDiscountPct, getBonusErpItems, getCampaignBonusOrderItems } from '../../../../../lib/sales-order-campaign-use';
 import { getPrimaryOrderPriceTable } from '../../../../../lib/order-price-table';
 
 function formatDiscountPct(v: any): string {
@@ -206,8 +207,10 @@ export async function POST(request: Request) {
           id: 0, // No ID yet
           code: "SIMULACAO", // Dummy code
           customerDoc: customerDocRaw.replace(/\D/g, ''),
-          discountOrd: "0",
-          valueDiscountOrd: formatErpOrderDiscount(orderDiscountCents),
+          discountOrd: orderDiscountCents
+            ? formatErpOrderDiscountPct(orderDiscountCents, moneyCents(campaignOrderNetValue(items)))
+            : "0",
+          valueDiscountOrd: "0",
           deliveryDate: deliveryDate ? new Date(deliveryDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
           observ: notes || "Simulação via Portal (Novo Pedido)",
           entityDoc: entityDoc

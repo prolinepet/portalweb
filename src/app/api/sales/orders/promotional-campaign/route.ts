@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
-import { getBestPromotionalCampaignForOrder } from '../../../../../lib/promotional-campaigns';
+import { getPromotionalCampaignsForOrder } from '../../../../../lib/promotional-campaigns';
 
 type PreviewOrderItemPayload = {
   quantity?: number | null;
@@ -82,7 +82,7 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => null)) as PreviewOrderPayload | null;
     if (!body) return NextResponse.json({ promotionalCampaign: null });
 
-    const promotionalCampaign = await getBestPromotionalCampaignForOrder({
+    const promotionalCampaign = await getPromotionalCampaignsForOrder({
       customerDoc: body.customerDoc ?? null,
       paymentTerms: body.paymentTerms ?? null,
       clientId: toNumberOrNull(body.clientId ?? body.customerId),

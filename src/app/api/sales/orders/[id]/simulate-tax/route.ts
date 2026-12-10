@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
-import { campaignErpSelect, formatErpOrderDiscount, getSavedBonusErpItems } from '../../../../../../lib/sales-order-campaign-use';
+import { moneyCents } from '../../../../../../lib/campaign-bonus';
+import { campaignErpSelect, formatErpOrderDiscountPct, getSavedBonusErpItems } from '../../../../../../lib/sales-order-campaign-use';
 
 function formatDiscountPct(v: any, campaign = false): string {
   const n = Number(v ?? 0);
@@ -228,8 +229,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           id: order.id,
           code: order.code,
           customerDoc: customerDocRaw.replace(/\D/g, ''),
-          discountOrd: "0",
-          valueDiscountOrd: formatErpOrderDiscount(orderDiscountCents),
+          discountOrd: formatErpOrderDiscountPct(orderDiscountCents, moneyCents(order.total) + orderDiscountCents),
+          valueDiscountOrd: "0",
           deliveryDate: order.deliveryDate ? order.deliveryDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
           observ: order.notes || "Simulação via Portal",
           entityDoc: entityDoc

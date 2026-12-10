@@ -137,7 +137,8 @@ DO ON ERROR UNDO, THROW:
 END.
 
 /* Continue aqui o fluxo da PDAPI518 e a montagem de pResult.
-   Aplique ordersPortal.valor-descto como valor monetário no cabeçalho.
+   Aplique ordersPortal.perc-descto como percentual no cabeçalho.
+   valueDiscountOrd é mantido no contrato e chega zerado no Portal atual.
    Processe orderitemsCampPortal como bonificação tipo 2, condição 0,
    usando o nr-tabpre de cada item. Confirme o envio apenas se a venda
    e a bonificação forem processadas com sucesso. */

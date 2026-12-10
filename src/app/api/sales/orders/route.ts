@@ -4,7 +4,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../lib/auth';
 import { duplicateOrderItemMessage, hasDuplicateOrderItems } from '../../../../lib/sales-order-item-duplicates';
 import { campaignDiscountCents, moneyCents } from '../../../../lib/campaign-bonus';
-import { getBestPromotionalCampaignForOrder } from '../../../../lib/promotional-campaigns';
+import { getPromotionalCampaignsForOrder } from '../../../../lib/promotional-campaigns';
 import { getPrimaryOrderPriceTable } from '../../../../lib/order-price-table';
 import { getCampaignBonusOrderItems } from '../../../../lib/sales-order-campaign-use';
 
@@ -940,7 +940,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Confira quantidades, preços e descontos dos itens da venda antes de usar a campanha.' }, { status: 400 });
       }
 
-      const campaign = await getBestPromotionalCampaignForOrder({
+      const campaign = await getPromotionalCampaignsForOrder({
         clientId, customerDoc: client.doc, orderTypeId, orderType, paymentTerms,
         createdBy: { doc: (session?.user as { doc?: string } | undefined)?.doc },
         items: normalizedItems.map(item => {
@@ -950,7 +950,12 @@ export async function POST(request: Request) {
         }),
       });
       const availableCents = moneyCents(campaign?.bonusValue ?? 0);
-      if (!campaign || campaign.campaignCode !== campaignUse.campaignCode ||
+      const campaignCodes = campaign?.campaigns.map(entry => entry.campaignCode);
+      const selectionMatches = Array.isArray(campaignUse.campaignCodes)
+        ? JSON.stringify(campaignUse.campaignCodes) === JSON.stringify(campaignCodes) &&
+          campaignUse.availableCents === availableCents
+        : campaignCodes?.length === 1 && campaign?.campaignCode === campaignUse.campaignCode;
+      if (!campaign || !selectionMatches ||
           !Number.isSafeInteger(availableCents) || availableCents <= 0 || availableCents > 2147483647) {
         return NextResponse.json({ error: 'A campanha do pedido mudou. Confira o bônus disponível antes de salvar.' }, { status: 409 });
       }

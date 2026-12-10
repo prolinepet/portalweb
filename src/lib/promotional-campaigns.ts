@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { moneyCents } from "./campaign-bonus";
 import { getPrimaryOrderPriceTable } from "./order-price-table";
 
 type CampaignOrderItem = {
@@ -61,7 +62,7 @@ type CampaignRow = {
   discountTypeValue: number;
 };
 
-export type PromotionalCampaignResult = {
+type CampaignBenefit = {
   campaignCode: string;
   campaignDescription: string;
   eligibleQuantity: number;
@@ -71,6 +72,8 @@ export type PromotionalCampaignResult = {
   discountType: number;
   discountTypeValue: number;
 };
+
+export type PromotionalCampaignResult = CampaignBenefit & { campaigns: CampaignBenefit[] };
 
 function normalizeDigits(value: unknown): string {
   return String(value ?? "").replace(/\D+/g, "");
@@ -333,7 +336,7 @@ export async function ensurePromotionalCampaignTable(): Promise<void> {
   g.__promotionalCampaignTableEnsured = true;
 }
 
-export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): Promise<PromotionalCampaignResult | null> {
+export async function getPromotionalCampaignsForOrder(order: CampaignOrder): Promise<PromotionalCampaignResult | null> {
   await ensurePromotionalCampaignTable();
 
   const items = Array.isArray(order.items) ? order.items : [];
@@ -361,7 +364,8 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
     campaignsByCode.set(code, group);
   }
 
-  let bestCampaign: PromotionalCampaignResult | null = null;
+  const eligibleCampaigns: CampaignBenefit[] = [];
+  let bestCampaign: CampaignBenefit | null = null;
 
   for (const [campaignCode, group] of campaignsByCode) {
     if (
@@ -405,7 +409,9 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
     const discountTypeValue = Number(config.discountTypeValue ?? 0);
     const bonusValue = discountType === 1 ? eligibleValue * (discountTypeValue / 100) : discountTypeValue;
 
-    const candidate: PromotionalCampaignResult = {
+    if (!Number.isFinite(bonusValue) || bonusValue < 0) continue;
+
+    const candidate: CampaignBenefit = {
       campaignCode,
       campaignDescription: String(config.campaignDescription ?? "").trim(),
       eligibleQuantity,
@@ -415,6 +421,7 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
       discountType,
       discountTypeValue,
     };
+    eligibleCampaigns.push(candidate);
 
     if (
       !bestCampaign ||
@@ -426,5 +433,13 @@ export async function getBestPromotionalCampaignForOrder(order: CampaignOrder): 
     }
   }
 
-  return bestCampaign;
+  if (!bestCampaign) return null;
+  return {
+    ...bestCampaign,
+    campaignDescription: eligibleCampaigns.length === 1
+      ? bestCampaign.campaignDescription
+      : `Bonificação de ${eligibleCampaigns.length} campanhas`,
+    bonusValue: eligibleCampaigns.reduce((sum, campaign) => sum + moneyCents(campaign.bonusValue), 0) / 100,
+    campaigns: eligibleCampaigns,
+  };
 }

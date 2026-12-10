@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
+import { moneyCents } from '../../../../../../lib/campaign-bonus';
 import {
-  campaignBonusIntegrationMessage, campaignErpSelect, formatErpOrderDiscount, getSavedBonusErpItems, hasIntegratedErpOrder,
+  campaignBonusIntegrationMessage, campaignErpSelect, formatErpOrderDiscountPct, getSavedBonusErpItems, hasIntegratedErpOrder,
 } from '../../../../../../lib/sales-order-campaign-use';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
@@ -276,8 +277,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
             code: order.code,
             customerDoc: customerDocRaw.replace(/\D/g, ''),
             triangularCustomerDoc: order.triangularCustomerDoc ? order.triangularCustomerDoc.replace(/\D/g, '') : "",
-            discountOrd: "0",
-            valueDiscountOrd: formatErpOrderDiscount(orderDiscountCents),
+            discountOrd: formatErpOrderDiscountPct(orderDiscountCents, moneyCents(order.total) + orderDiscountCents),
+            valueDiscountOrd: "0",
             deliveryDate: order.deliveryDate ? order.deliveryDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
             observ: order.notes || "Integração via Portal",
             entityDoc: entityDoc

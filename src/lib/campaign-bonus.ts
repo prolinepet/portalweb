@@ -1,7 +1,8 @@
 export const CAMPAIGN_BONUS_ORDER_TYPE = 2;
 
 export type CampaignBonusRequest = {
-  campaignCode: string;
+  campaignCodes: string[];
+  availableCents: number;
   mode: 'DISCOUNT' | 'ITEMS';
   items?: { inventoryItemId: number; quantity: number }[];
 };
@@ -28,10 +29,22 @@ export function campaignItemWeight(item: PricedItem): number {
   return 0;
 }
 
-export function campaignItemValue(item: PricedItem): number {
+function campaignItemPriceFactor(item: PricedItem): number {
   const priceBy = String(item.inventoryItem?.commercialFamily?.priceBy ?? '').trim().toUpperCase();
-  const factor = priceBy === 'WEIGHT' || priceBy === 'PESO' ? campaignItemWeight(item) : item.quantity;
-  return item.unitPrice * factor;
+  return priceBy === 'WEIGHT' || priceBy === 'PESO' ? campaignItemWeight(item) : item.quantity;
+}
+
+export function campaignItemValue(item: PricedItem): number {
+  return item.unitPrice * campaignItemPriceFactor(item);
+}
+
+export function campaignOrderNetValue(items: (PricedItem & { discountPct?: number; discountValue?: number })[]): number {
+  return items.reduce((total, item) => {
+    const factor = campaignItemPriceFactor(item);
+    const base = item.unitPrice * factor;
+    const discount = base * (Number(item.discountPct ?? 0) / 100) + factor * Number(item.discountValue ?? 0);
+    return total + base - discount;
+  }, 0);
 }
 
 export function moneyCents(value: number): number {

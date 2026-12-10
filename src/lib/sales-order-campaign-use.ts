@@ -21,8 +21,9 @@ export const campaignErpSelect = {
 type CampaignErpUse = Prisma.SalesOrderCampaignUseGetPayload<{ select: typeof campaignErpSelect }>;
 type BonusErpItem = { orderId: number; sku: string; quantity: number; priceTableCode: string };
 
-export function formatErpOrderDiscount(cents: number): string {
-  return cents > 0 ? (cents / 100).toFixed(2) : '0';
+export function formatErpOrderDiscountPct(discountCents: number, orderBeforeCampaignCents: number): string {
+  if (!(discountCents > 0 && orderBeforeCampaignCents > 0) || !Number.isFinite(orderBeforeCampaignCents)) return '0';
+  return Math.min(100, discountCents * 100 / orderBeforeCampaignCents).toFixed(8).replace(/\.?0+$/, '');
 }
 
 export function hasIntegratedErpOrder(order: { erpOrderNumber: string | null; status: string }): boolean {
