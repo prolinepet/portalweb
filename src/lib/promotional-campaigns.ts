@@ -219,7 +219,8 @@ function buildRangeFilter(
   );
   if (
     !configuredRanges.length &&
-    (field === "representativeDoc" ||
+    (field === "customerDoc" ||
+      field === "representativeDoc" ||
       field === "orderTypeCode" ||
       field === "priceTableCode" ||
       field === "paymentConditionCode")
