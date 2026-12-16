@@ -371,6 +371,9 @@ export default function SalesOrderMaintenancePage() {
     !/^(INTEGRADO|INTEGRATED|EXPEDIDO|FATURADO)$/i.test(campaignSale.status.trim()));
   const canSendToErp = !sendsWithSale && isEditableStatus(order?.status);
   const canEditOrder = !hasCampaignUse && isEditableStatus(order?.status);
+  const editButtonDisabled = checkingEdit || (!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado');
+  const canEditCommercialHeader = isHeaderEditing && !hasCampaignUse;
+  const canEditItems = !hasCampaignUse && (isHeaderEditing || canEditOrder);
   const effectiveOrderTypeId =
     hdrDraft.orderTypeId != null
       ? Number(hdrDraft.orderTypeId)
@@ -1381,16 +1384,23 @@ export default function SalesOrderMaintenancePage() {
                         alert('Entrega inválida. Use DD/MM/AAAA.');
                         return;
                       }
-                      if (digits.length === 8) {
-                        const iso = brToIsoDate(deliveryDateBr);
-                        if (!iso) {
-                          alert('Entrega inválida. Use DD/MM/AAAA.');
-                          return;
-                        }
-                        saveHeader({ paymentTerms: hdrDraft.paymentTerms, deliveryDate: iso, customerName: hdrDraft.customerName, customerDoc: hdrDraft.customerDoc, orderTypeId: linkedOrderTypes.length > 0 ? (hdrDraft.orderTypeId ?? null) : undefined, triangularCustomerName: hdrDraft.triangularCustomerName, triangularCustomerDoc: hdrDraft.triangularCustomerDoc, clientId: hdrCustomerId });
+                      const deliveryDate = digits.length === 8 ? brToIsoDate(deliveryDateBr) : '';
+                      if (deliveryDate === null) {
+                        alert('Entrega inválida. Use DD/MM/AAAA.');
                         return;
                       }
-                      saveHeader({ paymentTerms: hdrDraft.paymentTerms, deliveryDate: '', customerName: hdrDraft.customerName, customerDoc: hdrDraft.customerDoc, orderTypeId: linkedOrderTypes.length > 0 ? (hdrDraft.orderTypeId ?? null) : undefined, triangularCustomerName: hdrDraft.triangularCustomerName, triangularCustomerDoc: hdrDraft.triangularCustomerDoc, clientId: hdrCustomerId });
+                      saveHeader({
+                        deliveryDate,
+                        triangularCustomerName: hdrDraft.triangularCustomerName,
+                        triangularCustomerDoc: hdrDraft.triangularCustomerDoc,
+                        ...(!hasCampaignUse ? {
+                          paymentTerms: hdrDraft.paymentTerms,
+                          customerName: hdrDraft.customerName,
+                          customerDoc: hdrDraft.customerDoc,
+                          orderTypeId: linkedOrderTypes.length > 0 ? (hdrDraft.orderTypeId ?? null) : undefined,
+                          clientId: hdrCustomerId,
+                        } : {}),
+                      });
                     }}>
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17Z"/></svg>
                     </button>
@@ -1400,10 +1410,10 @@ export default function SalesOrderMaintenancePage() {
                       </>
                     ) : (
                       <button 
-                        className={`${ICON_BTN} ${hasCampaignUse || (!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado') || checkingEdit ? 'opacity-50 cursor-not-allowed' : ''}`}
-                        title={hasCampaignUse ? 'Condições comerciais vinculadas à campanha' : 'Editar'}
+                        className={`${ICON_BTN} ${editButtonDisabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        title="Editar"
                         aria-label="Editar" 
-                        disabled={hasCampaignUse || (!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado') || checkingEdit}
+                        disabled={editButtonDisabled}
                         onClick={async () => {
                         const status = statusLabelPt(order?.status);
                         if (status === 'Integrado') {
@@ -1562,7 +1572,7 @@ export default function SalesOrderMaintenancePage() {
 
                 {/* Linha de Inputs: Cliente, Tipo */}
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mt-2 min-w-0">
-                  <div className={`md:col-span-6 ${!isHeaderEditing || (order.items && order.items.length > 0) || !['OPEN', 'Orçamento'].includes(order.status || '') ? "opacity-75 pointer-events-none" : ""}`}>
+                  <div className={`md:col-span-6 ${!canEditCommercialHeader || (order.items && order.items.length > 0) || !['OPEN', 'Orçamento'].includes(order.status || '') ? "opacity-75 pointer-events-none" : ""}`} inert={hasCampaignUse || undefined}>
                      <AsyncSelect
                         label="Cliente"
                         value={hdrDraft.customerName ?? ''}
@@ -1593,7 +1603,7 @@ export default function SalesOrderMaintenancePage() {
                         const v = e.target.value;
                         setHdrDraft((d) => ({ ...d, orderTypeId: v ? Number(v) : null }));
                       }}
-                      disabled={!isHeaderEditing || !hdrCustomerId || linkedOrderTypesLoading || linkedOrderTypes.length === 0}
+                      disabled={!canEditCommercialHeader || !hdrCustomerId || linkedOrderTypesLoading || linkedOrderTypes.length === 0}
                     >
                       <option value="">
                         {!hdrCustomerId
@@ -1626,7 +1636,7 @@ export default function SalesOrderMaintenancePage() {
                       className="mt-1 w-full px-2 py-1 border rounded"
                       value={hdrDraft.paymentTerms ?? ''}
                       onChange={(e) => setHdrDraft((d) => ({ ...d, paymentTerms: e.target.value }))}
-                      disabled={isFreePaymentTermsOrderType || !isHeaderEditing || !hdrCustomerId || paymentTermsLoading || paymentTermsOptions.length === 0}
+                      disabled={isFreePaymentTermsOrderType || !canEditCommercialHeader || !hdrCustomerId || paymentTermsLoading || paymentTermsOptions.length === 0}
                     >
                       <option value="">
                         {isFreePaymentTermsOrderType
@@ -1886,24 +1896,24 @@ export default function SalesOrderMaintenancePage() {
             <div className="px-3 py-2 border-b flex items-center gap-2">
               <span className="text-sm text-gray-700">Itens</span>
               <label
-                className={`ml-auto flex items-center gap-2 text-xs text-gray-700 ${(!isHeaderEditing && !canEditOrder) || (isOrderTypeRequired && !hasSelectedOrderType) || isCpfCustomer || isSelfCustomer ? 'opacity-50' : ''}`}
+                className={`ml-auto flex items-center gap-2 text-xs text-gray-700 ${!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType) || isCpfCustomer || isSelfCustomer ? 'opacity-50' : ''}`}
               >
                 <input
                   type="checkbox"
                   className="h-4 w-4"
                   checked={searchHistItemDiscount}
-                  disabled={(!isHeaderEditing && !canEditOrder) || (isOrderTypeRequired && !hasSelectedOrderType) || isCpfCustomer || isSelfCustomer}
+                  disabled={!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType) || isCpfCustomer || isSelfCustomer}
                   onChange={(e) => setSearchHistItemDiscount(e.target.checked)}
                 />
                 Busca Hist Desconto Item
               </label>
               <button 
-                className={`px-2 py-1 text-xs border rounded bg-white hover:bg-gray-100 ${(!isHeaderEditing && !canEditOrder) || (isOrderTypeRequired && !hasSelectedOrderType) ? 'opacity-50 cursor-not-allowed' : ''}`} 
-                disabled={(!isHeaderEditing && !canEditOrder) || (isOrderTypeRequired && !hasSelectedOrderType)} 
+                className={`px-2 py-1 text-xs border rounded bg-white hover:bg-gray-100 ${!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                disabled={!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType)}
                 title={
                   isOrderTypeRequired && !hasSelectedOrderType
                     ? 'Selecione o tipo de pedido primeiro'
-                    : !isHeaderEditing && !canEditOrder
+                    : !canEditItems
                     ? 'Pedido não pode ser alterado'
                     : ''
                 }
@@ -2042,7 +2052,7 @@ export default function SalesOrderMaintenancePage() {
                         <SalesOrderItemRow
                            key={it.id}
                            item={it}
-                           isOrderEditable={isHeaderEditing}
+                           isOrderEditable={isHeaderEditing && canEditItems}
                            canDelete={canEditOrder && !isHeaderEditing}
                            disableDiscountFields={isCpfCustomer || isSelfCustomer}
                            onPreviewUpdate={(updated) => {
