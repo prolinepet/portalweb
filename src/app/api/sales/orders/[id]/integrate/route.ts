@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
-import { moneyCents } from '../../../../../../lib/campaign-bonus';
+import { isLegacyCampaignDiscount, moneyCents } from '../../../../../../lib/campaign-bonus';
 import {
   campaignBonusIntegrationMessage, campaignErpSelect, formatErpOrderDiscountPct, getSavedBonusErpItems, hasIntegratedErpOrder,
 } from '../../../../../../lib/sales-order-campaign-use';
@@ -59,6 +59,9 @@ function extractMessages(data: any): string[] {
 
 export async function POST(request: Request, props: { params: Promise<{ id: string }> }) {
     const params = await props.params;
+    const sendingStatus = 'Aguardando Integração';
+    let claim: { id: number; previousStatus: string } | undefined;
+    let acceptedByErp = false;
     try {
       await ensureSalesOrderItemSdoPedColumn();
       const session = await getServerSession(authOptions);
@@ -109,6 +112,15 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           (!hasIntegratedErpOrder(order.campaignOrigin.order) || hasIntegratedErpOrder(order))) {
         return NextResponse.json({ error: campaignBonusIntegrationMessage }, { status: 409 });
       }
+      if (resource !== 'checkPedidoExiste' && order.campaignUse?.bonusOrderId &&
+          order.campaignUse.usedCents > order.campaignUse.availableCents &&
+          order.campaignUse.bonusOrder && !hasIntegratedErpOrder(order.campaignUse.bonusOrder)) {
+        return NextResponse.json({ error: 'Os itens bonificados excedem o bônus disponível. Ajuste a bonificação antes de enviar.' }, { status: 409 });
+      }
+      const hasCampaign = Boolean(order.campaignUse || order.campaignOrigin);
+      if (hasCampaign && resource !== 'checkPedidoExiste' && !order.items.length) {
+        return NextResponse.json({ error: 'Inclua pelo menos um item antes de enviar o pedido ao ERP.' }, { status: 400 });
+      }
 
       const customerDocRaw = order.client?.doc || order.customerDoc || '';
 
@@ -146,7 +158,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
                }
           }
       }
-      if (effectiveEntityId && (!order.entityId || !Number.isFinite(Number(order.entityId)))) {
+      if (!hasCampaign && effectiveEntityId && (!order.entityId || !Number.isFinite(Number(order.entityId)))) {
         await prisma.salesOrder.update({ where: { id: order.id }, data: { entityId: Math.trunc(effectiveEntityId) } }).catch(() => {});
       }
 
@@ -251,7 +263,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       };
       const bonusItems = resource === 'checkPedidoExiste' ? [] : await getSavedBonusErpItems(order.id, order.campaignUse);
       const orderDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
-      const legacyCampaignDiscount = Boolean(order.campaignUse && !order.campaignUse.bonusOrderId && !orderDiscountCents);
+      const legacyCampaignDiscount = Boolean(order.campaignUse && isLegacyCampaignDiscount(order.campaignUse));
 
       if (resource === 'checkPedidoExiste') {
         const erpOrderNumber = String((order as any)?.erpOrderNumber || '').trim();
@@ -314,6 +326,23 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       });
       const erpUrl = erpSetting?.value || 'http://cvserver13:8484';
       const apiUrl = erpUrl.endsWith('/') ? `${erpUrl}apiIntegrTotvsDts/` : `${erpUrl}/apiIntegrTotvsDts/`;
+
+      if (hasCampaign && resource !== 'checkPedidoExiste') {
+        if (order.status === sendingStatus || hasIntegratedErpOrder(order)) {
+          return NextResponse.json({ error: 'O pedido já está em integração ou foi enviado ao ERP.' }, { status: 409 });
+        }
+        const reserved = await prisma.salesOrder.updateMany({
+          where: { id: order.id, status: order.status, updatedAt: order.updatedAt },
+          data: {
+            status: sendingStatus,
+            ...(!order.entityId && effectiveEntityId ? { entityId: Math.trunc(effectiveEntityId) } : {}),
+          },
+        });
+        if (!reserved.count) {
+          return NextResponse.json({ error: 'O pedido foi atualizado. Confira os itens e envie novamente.' }, { status: 409 });
+        }
+        claim = { id: order.id, previousStatus: order.status };
+      }
 
       // Call External API
       const response = await fetch(apiUrl, {
@@ -395,6 +424,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       } else if (hasInfo) {
           newStatus = 'Integrado';
       }
+      acceptedByErp = hasInfo && !hasError;
 
       // Update Order
       // Logic modified: If status changes, create new history. If status is same, update latest history.
@@ -468,5 +498,12 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
     } catch (err: any) {
       console.error('Integration Error:', err);
       return NextResponse.json({ error: String(err?.message || err) }, { status: 500 });
+    } finally {
+      if (claim && !acceptedByErp) {
+        await prisma.salesOrder.updateMany({
+          where: { id: claim.id, status: sendingStatus },
+          data: { status: claim.previousStatus },
+        }).catch(error => console.error('Erro ao liberar pedido após a integração:', error));
+      }
     }
 }

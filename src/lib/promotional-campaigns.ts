@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import type { Prisma } from "@prisma/client";
 import { moneyCents } from "./campaign-bonus";
 import { getPrimaryOrderPriceTable } from "./order-price-table";
 
@@ -246,6 +247,8 @@ async function resolvePriceTableCodesByInventoryItem(
   clientId: number | null | undefined,
   orderTypeId: number | null | undefined,
   items: CampaignOrderItem[],
+  db: Prisma.TransactionClient,
+  savedPriceTableId?: number,
 ): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   if (!clientId || !orderTypeId) return out;
@@ -259,10 +262,10 @@ async function resolvePriceTableCodesByInventoryItem(
   );
   if (!inventoryItemIds.length) return out;
 
-  const priceTableId = await getPrimaryOrderPriceTable(Math.trunc(clientId), Math.trunc(orderTypeId));
+  const priceTableId = savedPriceTableId ?? await getPrimaryOrderPriceTable(Math.trunc(clientId), Math.trunc(orderTypeId));
   if (!priceTableId) return out;
 
-  const rows = await prisma.priceTableItem.findMany({
+  const rows = await db.priceTableItem.findMany({
     where: {
       priceTableId,
       inventoryItemId: { in: inventoryItemIds.map((id) => Math.trunc(id)) },
@@ -336,13 +339,17 @@ export async function ensurePromotionalCampaignTable(): Promise<void> {
   g.__promotionalCampaignTableEnsured = true;
 }
 
-export async function getPromotionalCampaignsForOrder(order: CampaignOrder): Promise<PromotionalCampaignResult | null> {
+export async function getPromotionalCampaignsForOrder(
+  order: CampaignOrder,
+  db: Prisma.TransactionClient = prisma,
+  savedPriceTableId?: number,
+): Promise<PromotionalCampaignResult | null> {
   await ensurePromotionalCampaignTable();
 
   const items = Array.isArray(order.items) ? order.items : [];
   if (!items.length) return null;
 
-  const campaigns = (await prisma.promotionalCampaign.findMany({
+  const campaigns = (await db.promotionalCampaign.findMany({
     where: { active: true },
     orderBy: [{ campaignCode: "asc" }, { id: "asc" }],
   })) as CampaignRow[];
@@ -353,7 +360,9 @@ export async function getPromotionalCampaignsForOrder(order: CampaignOrder): Pro
   const representativeDoc = normalizeDigits(order.createdBy?.doc);
   const orderTypeCode = String(order.orderType?.codtipoped ?? "").trim();
   const paymentConditionCode = extractPaymentConditionCode(order.paymentTerms);
-  const priceTableCodesByInventoryItem = await resolvePriceTableCodesByInventoryItem(order.clientId, order.orderTypeId, items);
+  const priceTableCodesByInventoryItem = await resolvePriceTableCodesByInventoryItem(
+    order.clientId, order.orderTypeId, items, db, savedPriceTableId,
+  );
 
   const campaignsByCode = new Map<string, CampaignRow[]>();
   for (const campaign of campaigns) {

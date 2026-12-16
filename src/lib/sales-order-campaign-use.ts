@@ -7,6 +7,8 @@ export const campaignBonusIntegrationMessage = 'Envie o pedido de venda vinculad
 
 export const campaignErpSelect = {
   orderDiscountCents: true,
+  availableCents: true,
+  usedCents: true,
   salePriceTableId: true,
   bonusOrderId: true,
   bonusPriceTableId: true,

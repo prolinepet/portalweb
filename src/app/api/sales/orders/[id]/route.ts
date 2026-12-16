@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
+import { canAccessOrder, shouldRestrictToLinkedClients } from '../../../../../lib/sales-order-access';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
 import { getPromotionalCampaignsForOrder } from '../../../../../lib/promotional-campaigns';
 import { campaignOrderEditMessage, findCampaignOrderUse } from '../../../../../lib/sales-order-campaign-use';
+import { canEditCampaignOrder } from '../../../../../lib/campaign-bonus';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
   const g = global as any;
@@ -50,33 +52,6 @@ async function resolveOrderKey(rawKey: string): Promise<{ id: number; customerDo
   return byCode;
 }
 
-async function shouldRestrictToLinkedClients(userId: number): Promise<boolean> {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { salesRepAdmin: true, isSalesAdmin: true } });
-  if (user?.isSalesAdmin) return false;
-  if (user?.salesRepAdmin) return true;
-  const hasLinks = Boolean(await prisma.userClientRep.findFirst({ where: { userId }, select: { id: true } }));
-  return hasLinks;
-}
-
-async function canAccessOrder(userId: number, order: { clientId?: number | null; customerDoc?: string | null }): Promise<boolean> {
-  const clientId = order?.clientId != null ? Number(order.clientId) : null;
-  if (clientId && Number.isFinite(clientId) && clientId > 0) {
-    const byId = await prisma.userClientRep.findFirst({
-      where: { userId, clientId: Math.trunc(clientId) },
-      select: { id: true }
-    });
-    if (byId) return true;
-  }
-
-  const doc = normalizeDoc(String(order?.customerDoc || ''));
-  if (!doc) return false;
-  const link = await prisma.userClientRep.findFirst({
-    where: { userId, client: { is: { doc } } },
-    select: { id: true }
-  });
-  return Boolean(link);
-}
-
 export async function GET(_: Request, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
   try {
@@ -108,7 +83,7 @@ export async function GET(_: Request, props: { params: Promise<{ id: string }> }
         entity: true,
         createdBy: { select: { doc: true } },
         orderType: { select: { codtipoped: true } },
-        campaignUse: { include: { bonusOrder: { select: { id: true, code: true } } } },
+        campaignUse: { include: { bonusOrder: { select: { id: true, code: true, status: true, erpOrderNumber: true } } } },
         campaignOrigin: { include: { order: { select: { id: true, code: true, status: true, erpOrderNumber: true } } } },
         items: {
           include: {
@@ -326,6 +301,13 @@ export async function DELETE(_: Request, props: { params: Promise<{ id: string }
 
     const deleted = await prisma.$transaction(async tx => {
       const use = await findCampaignOrderUse(tx, id);
+      const saleId = use?.orderId ?? id;
+      const bonusId = use?.bonusOrderId ?? saleId;
+      await tx.$queryRaw`SELECT id FROM salesorder WHERE id IN (${saleId}, ${bonusId}) ORDER BY id FOR UPDATE`;
+      if (use) {
+        const sale = await tx.salesOrder.findUnique({ where: { id: saleId }, select: { status: true, erpOrderNumber: true } });
+        if (!sale || !canEditCampaignOrder(sale)) return 'O pedido de venda precisa estar em aberto para a exclusão.';
+      }
       if (use?.bonusOrderId) {
         if (use.orderId === id) {
           return 'Exclua o pedido de bonificação vinculado antes de excluir a venda.';
@@ -338,13 +320,14 @@ export async function DELETE(_: Request, props: { params: Promise<{ id: string }
           return 'A bonificação já foi encaminhada e impede a exclusão.';
         }
         await tx.salesOrderCampaignUse.delete({ where: { orderId: use.orderId } });
+        await tx.salesOrder.update({ where: { id: saleId }, data: { totalWithTax: 0, lastTaxSimulation: null } });
       }
       await tx.salesOrderItem.deleteMany({ where: { orderId: id } });
       await tx.salesOrderInvoice.deleteMany({ where: { orderId: id } });
       await tx.salesOrderStatusHistory.deleteMany({ where: { orderId: id } });
       await tx.salesOrder.delete({ where: { id } });
       return null;
-    });
+    }, { isolationLevel: 'ReadCommitted' });
     if (deleted) return NextResponse.json({ error: deleted }, { status: 409 });
     return NextResponse.json({ ok: true });
   } catch (err: any) {

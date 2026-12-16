@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
-import { moneyCents } from '../../../../../../lib/campaign-bonus';
+import { isLegacyCampaignDiscount, moneyCents } from '../../../../../../lib/campaign-bonus';
 import { campaignErpSelect, formatErpOrderDiscountPct, getSavedBonusErpItems } from '../../../../../../lib/sales-order-campaign-use';
 
 function formatDiscountPct(v: any, campaign = false): string {
@@ -118,7 +118,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
              }
         }
     }
-    if (effectiveEntityId && (!order.entityId || !Number.isFinite(Number(order.entityId)))) {
+    const hasCampaign = Boolean(order.campaignUse || order.campaignOrigin);
+    if (!hasCampaign && effectiveEntityId && (!order.entityId || !Number.isFinite(Number(order.entityId)))) {
       await prisma.salesOrder.update({ where: { id: order.id }, data: { entityId: Math.trunc(effectiveEntityId) } }).catch(() => {});
     }
 
@@ -212,7 +213,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
 
     const bonusItems = await getSavedBonusErpItems(order.id, order.campaignUse, true);
     const orderDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
-    const legacyCampaignDiscount = Boolean(order.campaignUse && !order.campaignUse.bonusOrderId && !orderDiscountCents);
+    const legacyCampaignDiscount = Boolean(order.campaignUse && isLegacyCampaignDiscount(order.campaignUse));
 
     // Construct Payload
     const payload = {
@@ -320,13 +321,17 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
     }
 
     // Atualizar timestamp da última simulação e total com impostos
-    await prisma.salesOrder.update({
-      where: { id: order.id },
-      data: { 
+    const updated = await prisma.salesOrder.updateMany({
+      where: { id: order.id, ...(hasCampaign && { updatedAt: order.updatedAt }) },
+      data: {
         lastTaxSimulation: new Date(),
-        totalWithTax: totalWithTax
-      }
+        totalWithTax,
+        ...(hasCampaign && !order.entityId && effectiveEntityId ? { entityId: Math.trunc(effectiveEntityId) } : {}),
+      },
     });
+    if (!updated.count) {
+      return NextResponse.json({ error: 'O pedido mudou durante a simulação. Simule os impostos novamente.' }, { status: 409 });
+    }
 
     if (Array.isArray(data)) return NextResponse.json({ rows: data, messages });
     if (data && typeof data === 'object') return NextResponse.json({ ...data, messages });

@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { canEditCampaignOrder, isLegacyCampaignDiscount } from "../../../../lib/campaign-bonus";
 import type { PromotionalCampaignResult } from "../../../../lib/promotional-campaigns";
 import { duplicateOrderItemMessage, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
 import { SalesOrderItemCard, SalesOrderItemRow, supportsSheetDims, supportsCoreDims } from "../components/SalesOrderItemRow";
@@ -75,10 +76,12 @@ type SalesOrder = {
     availableCents: number;
     usedCents: number;
     orderDiscountCents: number;
-    bonusOrder?: { id: number; code: string } | null;
+    bonusOrder?: { id: number; code: string; status: string; erpOrderNumber?: string | null } | null;
   } | null;
   campaignOrigin?: {
     campaignDescription: string;
+    availableCents: number;
+    usedCents: number;
     order: { id: number; code: string; status: string; erpOrderNumber?: string | null };
   } | null;
 };
@@ -343,6 +346,9 @@ export default function SalesOrderMaintenancePage() {
   const [erpModalTitle, setErpModalTitle] = useState('');
   const [erpModalMessages, setErpModalMessages] = useState<string[]>([]);
   const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
+  const pendingItemChanges = useRef(new Map<number, OrderItem>());
+  const itemSaveQueue = useRef(Promise.resolve());
+  const [hasPendingItemChanges, setHasPendingItemChanges] = useState(false);
   const [linkedOrderTypes, setLinkedOrderTypes] = useState<OrderType[]>([]);
   const [linkedOrderTypesLoading, setLinkedOrderTypesLoading] = useState(false);
   const [paymentTermsOptions, setPaymentTermsOptions] = useState<any[]>([]);
@@ -367,13 +373,24 @@ export default function SalesOrderMaintenancePage() {
 
   const hasCampaignUse = Boolean(order?.campaignUse || order?.campaignOrigin);
   const campaignSale = order?.campaignOrigin?.order;
+  const linkedBonus = order?.campaignUse?.bonusOrder;
+  const campaignUse = order?.campaignUse ?? order?.campaignOrigin;
+  const bonusExceeded = Boolean((linkedBonus || campaignSale) && campaignUse &&
+    campaignUse.usedCents > campaignUse.availableCents);
   const sendsWithSale = Boolean(campaignSale && !campaignSale.erpOrderNumber &&
     !/^(INTEGRADO|INTEGRATED|EXPEDIDO|FATURADO)$/i.test(campaignSale.status.trim()));
-  const canSendToErp = !sendsWithSale && isEditableStatus(order?.status);
-  const canEditOrder = !hasCampaignUse && isEditableStatus(order?.status);
+  const canSendToErp = !sendsWithSale && !hasPendingItemChanges && (!linkedBonus || !bonusExceeded) && isEditableStatus(order?.status);
+  const canEditOrder = hasCampaignUse
+    ? Boolean(order && canEditCampaignOrder(order) && (!campaignSale || canEditCampaignOrder(campaignSale)) &&
+      (!linkedBonus || canEditCampaignOrder(linkedBonus)) &&
+      (!order.campaignUse || !isLegacyCampaignDiscount({
+        ...order.campaignUse, bonusOrderId: linkedBonus?.id,
+      })))
+    : isEditableStatus(order?.status);
   const editButtonDisabled = checkingEdit || (!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado');
   const canEditCommercialHeader = isHeaderEditing && !hasCampaignUse;
-  const canEditItems = !hasCampaignUse && (isHeaderEditing || canEditOrder);
+  const canEditItems = canEditOrder || (!hasCampaignUse && isHeaderEditing);
+  const canAddItems = canEditItems && !campaignSale && !hasPendingItemChanges;
   const effectiveOrderTypeId =
     hdrDraft.orderTypeId != null
       ? Number(hdrDraft.orderTypeId)
@@ -772,7 +789,7 @@ export default function SalesOrderMaintenancePage() {
   }, [addingItems, hdrCustomerId, effectiveOrderTypeId, hasSelectedOrderType, isOrderTypeRequired, searchClientItems]);
 
   const addItemToOrder = async (item: InventoryItem) => {
-    if (!order) return;
+    if (!order || !canAddItems) return;
     if (hasOrderItem(order.items || [], { inventoryItem: item })) {
       alert(duplicateOrderItemMessage);
       return;
@@ -816,8 +833,10 @@ export default function SalesOrderMaintenancePage() {
         body: JSON.stringify(payload)
       });
       
-      if (res.status === 409) throw new Error(duplicateOrderItemMessage);
-      if (!res.ok) throw new Error('Falha ao adicionar item');
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || 'Falha ao adicionar item');
+      }
       
       setAddingItems(false);
       setSearchTerm('');
@@ -1160,6 +1179,7 @@ export default function SalesOrderMaintenancePage() {
     const oid = order?.id ?? numericId;
     if (!oid) return;
     const r = await fetch(`/api/sales/orders/${oid}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('Falha ao atualizar o pedido.');
     const data = await r.json();
     let nextItems: OrderItem[] = (data.items || []).map((it: any) => ({
       ...it,
@@ -1217,7 +1237,45 @@ export default function SalesOrderMaintenancePage() {
       }
     }
     setOrder(data);
-    setOrderItems(nextItems);
+    setOrderItems(current => nextItems.map(item =>
+      pendingItemChanges.current.has(item.id) ? current.find(row => row.id === item.id) ?? item : item,
+    ));
+  };
+
+  const previewItemChange = (updated: OrderItem) => {
+    pendingItemChanges.current.set(updated.id, updated);
+    setHasPendingItemChanges(true);
+    setOrderItems(items => items.map(item => item.id === updated.id ? updated : item));
+  };
+
+  const saveOrderItem = (updated: OrderItem) => {
+    const pending = pendingItemChanges.current.get(updated.id);
+    const save = itemSaveQueue.current.then(async () => {
+      try {
+        const response = await fetch(`/api/sales/orders/items/${updated.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(campaignSale ? { quantity: updated.quantity } : updated),
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => null);
+          throw new Error(data?.error || 'Falha ao salvar item.');
+        }
+      } catch (error) {
+        alert(error instanceof Error ? error.message : 'Falha ao salvar item.');
+      } finally {
+        if (pendingItemChanges.current.get(updated.id) === pending) pendingItemChanges.current.delete(updated.id);
+      }
+      try {
+        await refreshOrder();
+      } catch (error) {
+        alert(error instanceof Error ? error.message : 'Falha ao atualizar o pedido.');
+      } finally {
+        setHasPendingItemChanges(pendingItemChanges.current.size > 0);
+      }
+    });
+    itemSaveQueue.current = save;
+    return save;
   };
 
   const globalItems = orderItems;
@@ -1378,7 +1436,7 @@ export default function SalesOrderMaintenancePage() {
 
                     {isHeaderEditing ? (
                       <>
-                        <button className="inline-flex items-center justify-center w-8 h-8 bg-white border border-gray-300 rounded shadow-sm hover:bg-gray-50 text-green-600" title="Salvar" aria-label="Salvar" onClick={() => {
+                        <button className="inline-flex items-center justify-center w-8 h-8 bg-white border border-gray-300 rounded shadow-sm hover:bg-gray-50 text-green-600" title="Salvar" aria-label="Salvar" disabled={hasPendingItemChanges} onClick={() => {
                       const digits = deliveryDateBr.replace(/\D/g, '');
                       if (digits.length !== 0 && digits.length !== 8) {
                         alert('Entrega inválida. Use DD/MM/AAAA.');
@@ -1873,7 +1931,9 @@ export default function SalesOrderMaintenancePage() {
                       {fmtCurrency(order.campaignUse.usedCents / 100)} utilizados no pedido de bonificação{' '}
                       <a className="underline" href={`/sales/orders/${order.campaignUse.bonusOrder.id}`}>{order.campaignUse.bonusOrder.code}</a>
                     </div>
-                  ) : <div>Desconto aplicado ao pedido {fmtCurrency(order.campaignUse.usedCents / 100)}</div>}
+                  ) : order.campaignUse.usedCents > 0
+                    ? <div>Desconto aplicado ao pedido {fmtCurrency(order.campaignUse.usedCents / 100)}</div>
+                    : <div>O pedido está sem desconto de campanha elegível.</div>}
                 </div>
               ) : order.campaignOrigin ? (
                 <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
@@ -1888,6 +1948,12 @@ export default function SalesOrderMaintenancePage() {
               ) : (
                 <div className="text-gray-500">Nenhuma campanha elegível encontrada.</div>
               )}
+              {bonusExceeded && campaignUse && (
+                <p role="status" className="mt-2 text-sm text-red-700">
+                  Os itens bonificados excedem o bônus disponível em {fmtCurrency((campaignUse.usedCents - campaignUse.availableCents) / 100)}.
+                  Ajuste as quantidades no pedido de bonificação antes de enviar a venda ao ERP.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1895,6 +1961,7 @@ export default function SalesOrderMaintenancePage() {
           <div className="border rounded bg-white">
             <div className="px-3 py-2 border-b flex items-center gap-2">
               <span className="text-sm text-gray-700">Itens</span>
+              {hasPendingItemChanges && <span role="status" className="text-xs text-gray-600">Salvando itens…</span>}
               <label
                 className={`ml-auto flex items-center gap-2 text-xs text-gray-700 ${!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType) || isCpfCustomer || isSelfCustomer ? 'opacity-50' : ''}`}
               >
@@ -1902,18 +1969,18 @@ export default function SalesOrderMaintenancePage() {
                   type="checkbox"
                   className="h-4 w-4"
                   checked={searchHistItemDiscount}
-                  disabled={!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType) || isCpfCustomer || isSelfCustomer}
+                  disabled={!canAddItems || (isOrderTypeRequired && !hasSelectedOrderType) || isCpfCustomer || isSelfCustomer}
                   onChange={(e) => setSearchHistItemDiscount(e.target.checked)}
                 />
                 Busca Hist Desconto Item
               </label>
               <button 
-                className={`px-2 py-1 text-xs border rounded bg-white hover:bg-gray-100 ${!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType) ? 'opacity-50 cursor-not-allowed' : ''}`}
-                disabled={!canEditItems || (isOrderTypeRequired && !hasSelectedOrderType)}
+                className={`px-2 py-1 text-xs border rounded bg-white hover:bg-gray-100 ${!canAddItems || (isOrderTypeRequired && !hasSelectedOrderType) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                disabled={!canAddItems || (isOrderTypeRequired && !hasSelectedOrderType)}
                 title={
                   isOrderTypeRequired && !hasSelectedOrderType
                     ? 'Selecione o tipo de pedido primeiro'
-                    : !canEditItems
+                    : !canAddItems
                     ? 'Pedido não pode ser alterado'
                     : ''
                 }
@@ -1985,25 +2052,10 @@ export default function SalesOrderMaintenancePage() {
                       key={it.id}
                       item={it}
                       isOrderEditable={canEditOrder}
-                      canDelete={canEditOrder}
-                      disableDiscountFields={isCpfCustomer || isSelfCustomer}
-                      onPreviewUpdate={(updated) => {
-                        setOrderItems((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-                      }}
-                      onAutoSave={async (updated) => {
-                        if (!order) return;
-                        try {
-                          const res = await fetch(`/api/sales/orders/items/${updated.id}`, {
-                            method: "PATCH",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify(updated)
-                          });
-                          if (!res.ok) {
-                            const err = await res.json().catch(() => ({}));
-                            throw new Error(err.error || "Falha ao salvar item");
-                          }
-                        } catch (e: any) { alert(e?.message || String(e)); }
-                      }}
+                      canDelete={canEditOrder && !hasPendingItemChanges}
+                      disableDiscountFields={Boolean(campaignSale) || isCpfCustomer || isSelfCustomer}
+                      onPreviewUpdate={previewItemChange}
+                      onAutoSave={saveOrderItem}
                       onDelete={async () => {
                         if (!order) return;
                         if (!confirm("Confirma excluir este item?")) return;
@@ -2021,7 +2073,6 @@ export default function SalesOrderMaintenancePage() {
                       computeWeightKg={computeWeightKg}
                       fmtInt={fmtInt}
                       hasCoreCol={hasCore}
-                      onSaveSuccess={refreshOrder}
                     />
                   );
                 })}
@@ -2053,20 +2104,10 @@ export default function SalesOrderMaintenancePage() {
                            key={it.id}
                            item={it}
                            isOrderEditable={isHeaderEditing && canEditItems}
-                           canDelete={canEditOrder && !isHeaderEditing}
-                           disableDiscountFields={isCpfCustomer || isSelfCustomer}
-                           onPreviewUpdate={(updated) => {
-                             setOrderItems(prev => prev.map(i => i.id === updated.id ? updated : i));
-                           }}
-                           onAutoSave={async (updated) => {
-                              const res = await fetch(`/api/sales/orders/items/${updated.id}`, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify(updated)
-                              });
-                              if (!res.ok) throw new Error('Falha ao salvar item');
-                           }}
-                           onSaveSuccess={refreshOrder}
+                           canDelete={canEditOrder && !hasPendingItemChanges && (hasCampaignUse || !isHeaderEditing)}
+                           disableDiscountFields={Boolean(campaignSale) || isCpfCustomer || isSelfCustomer}
+                           onPreviewUpdate={previewItemChange}
+                           onAutoSave={saveOrderItem}
                            onDelete={async () => {
                                if (!confirm('Confirma excluir este item?')) return;
                                try {

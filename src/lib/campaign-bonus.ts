@@ -29,9 +29,20 @@ export function campaignItemWeight(item: PricedItem): number {
   return 0;
 }
 
-function campaignItemPriceFactor(item: PricedItem): number {
+export function campaignItemPriceFactor(item: PricedItem): number {
   const priceBy = String(item.inventoryItem?.commercialFamily?.priceBy ?? '').trim().toUpperCase();
   return priceBy === 'WEIGHT' || priceBy === 'PESO' ? campaignItemWeight(item) : item.quantity;
+}
+
+export function canEditCampaignOrder(order: { status?: string; erpOrderNumber?: string | null }): boolean {
+  const status = order.status?.trim().toUpperCase();
+  return !order.erpOrderNumber && (status === 'OPEN' || status === 'ORÇAMENTO' || status === 'ORCAMENTO');
+}
+
+export function isLegacyCampaignDiscount(use: {
+  bonusOrderId?: number | null; orderDiscountCents: number; usedCents: number;
+}): boolean {
+  return !use.bonusOrderId && !use.orderDiscountCents && use.usedCents > 0;
 }
 
 export function campaignItemValue(item: PricedItem): number {
