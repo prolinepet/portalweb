@@ -6,6 +6,8 @@ import { useSession } from "next-auth/react";
 import { canEditCampaignOrder, isLegacyCampaignDiscount } from "../../../../lib/campaign-bonus";
 import type { PromotionalCampaignResult } from "../../../../lib/promotional-campaigns";
 import { duplicateOrderItemMessage, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
+import { CampaignBonusItems, type BonusCatalogItem, type BonusItem } from "../components/CampaignBonusOptions";
+import { OrderItemPicker } from "../components/OrderItemPicker";
 import { SalesOrderItemCard, SalesOrderItemRow, supportsSheetDims, supportsCoreDims } from "../components/SalesOrderItemRow";
 
 type InventoryItem = {
@@ -71,12 +73,19 @@ type SalesOrder = {
   triangularCustomerName?: string | null;
   triangularCustomerDoc?: string | null;
   promotionalCampaign?: PromotionalCampaignResult | null;
+  bonusPriceTable?: BonusCatalogItem['priceTable'];
   campaignUse?: {
     campaignDescription: string;
     availableCents: number;
     usedCents: number;
     orderDiscountCents: number;
-    bonusOrder?: { id: number; code: string; status: string; erpOrderNumber?: string | null } | null;
+    bonusOrder?: {
+      id: number; code: string; status: string; erpOrderNumber?: string | null;
+      items: (Pick<OrderItem, 'id' | 'name' | 'sku' | 'unit' | 'quantity' | 'unitPrice' | 'width' | 'length' | 'grammage'> & {
+        inventoryItemId?: number | null;
+        inventoryItem?: Pick<BonusCatalogItem, 'unitWeightKg' | 'commercialFamily'> | null;
+      })[];
+    } | null;
   } | null;
   campaignOrigin?: {
     campaignDescription: string;
@@ -349,6 +358,10 @@ export default function SalesOrderMaintenancePage() {
   const pendingItemChanges = useRef(new Map<number, OrderItem>());
   const itemSaveQueue = useRef(Promise.resolve());
   const [hasPendingItemChanges, setHasPendingItemChanges] = useState(false);
+  const [addingBonusItems, setAddingBonusItems] = useState(false);
+  const [savingBonusItems, setSavingBonusItems] = useState(false);
+  const savingBonusRef = useRef(false);
+  const [bonusEditError, setBonusEditError] = useState('');
   const [linkedOrderTypes, setLinkedOrderTypes] = useState<OrderType[]>([]);
   const [linkedOrderTypesLoading, setLinkedOrderTypesLoading] = useState(false);
   const [paymentTermsOptions, setPaymentTermsOptions] = useState<any[]>([]);
@@ -390,7 +403,26 @@ export default function SalesOrderMaintenancePage() {
   const editButtonDisabled = checkingEdit || (!isEditableStatus(order?.status) && statusLabelPt(order?.status) !== 'Integrado');
   const canEditCommercialHeader = isHeaderEditing && !hasCampaignUse;
   const canEditItems = canEditOrder || (!hasCampaignUse && isHeaderEditing);
-  const canAddItems = canEditItems && !campaignSale && !hasPendingItemChanges;
+  const canAddItems = canEditItems && !campaignSale && !hasPendingItemChanges && !savingBonusItems;
+  const canEditBonusItems = Boolean(linkedBonus && canEditOrder && isHeaderEditing &&
+    !hasPendingItemChanges && !savingBonusItems);
+  const bonusItems: BonusItem[] = (linkedBonus?.items ?? []).map(item => ({
+    ...item,
+    inventoryItem: {
+      ...item.inventoryItem,
+      id: item.inventoryItemId ?? -item.id,
+      name: item.name,
+      sku: item.sku,
+      unit: item.unit,
+      priceTable: order?.bonusPriceTable,
+    },
+  }));
+
+  useEffect(() => {
+    if (isHeaderEditing) return;
+    setAddingBonusItems(false);
+    setBonusEditError('');
+  }, [isHeaderEditing]);
   const effectiveOrderTypeId =
     hdrDraft.orderTypeId != null
       ? Number(hdrDraft.orderTypeId)
@@ -1248,6 +1280,30 @@ export default function SalesOrderMaintenancePage() {
     setOrderItems(items => items.map(item => item.id === updated.id ? updated : item));
   };
 
+  const updateBonusItems = async (url: string, method: 'POST' | 'PATCH' | 'DELETE', data?: object) => {
+    if (!canEditBonusItems || savingBonusRef.current) return;
+    savingBonusRef.current = true;
+    setSavingBonusItems(true);
+    setBonusEditError('');
+    try {
+      const response = await fetch(url, {
+        method,
+        ...(data && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(result?.error || 'Falha ao alterar os itens bonificados.');
+      }
+      if (method === 'POST') setAddingBonusItems(false);
+      await refreshOrder();
+    } catch (error) {
+      setBonusEditError(error instanceof Error ? error.message : 'Falha ao alterar os itens bonificados.');
+    } finally {
+      savingBonusRef.current = false;
+      setSavingBonusItems(false);
+    }
+  };
+
   const saveOrderItem = (updated: OrderItem) => {
     const pending = pendingItemChanges.current.get(updated.id);
     const save = itemSaveQueue.current.then(async () => {
@@ -1436,7 +1492,8 @@ export default function SalesOrderMaintenancePage() {
 
                     {isHeaderEditing ? (
                       <>
-                        <button className="inline-flex items-center justify-center w-8 h-8 bg-white border border-gray-300 rounded shadow-sm hover:bg-gray-50 text-green-600" title="Salvar" aria-label="Salvar" disabled={hasPendingItemChanges} onClick={() => {
+                        <button className="inline-flex items-center justify-center w-8 h-8 bg-white border border-gray-300 rounded shadow-sm hover:bg-gray-50 text-green-600" title="Salvar" aria-label="Salvar" disabled={hasPendingItemChanges || savingBonusItems} onClick={() => {
+                      if (savingBonusRef.current) return;
                       const digits = deliveryDateBr.replace(/\D/g, '');
                       if (digits.length !== 0 && digits.length !== 8) {
                         alert('Entrega inválida. Use DD/MM/AAAA.');
@@ -1462,7 +1519,7 @@ export default function SalesOrderMaintenancePage() {
                     }}>
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17Z"/></svg>
                     </button>
-                    <button className="inline-flex items-center justify-center w-8 h-8 bg-red-50 border border-red-200 rounded shadow-sm hover:bg-red-100 text-red-600" title="Cancelar" aria-label="Cancelar" onClick={() => { setIsHeaderEditing(false); setHdrCustomerId((order as any)?.clientId != null ? Number((order as any).clientId) : hdrCustomerId); setHdrDraft({ paymentTerms: order.paymentTerms || '', deliveryDate: order.deliveryDate ? new Date(order.deliveryDate).toISOString().slice(0,10) : '', customerName: order.customerName || '', customerDoc: order.customerDoc || '', orderTypeId: (order as any)?.orderTypeId != null ? Number((order as any).orderTypeId) : null, triangularCustomerName: order.triangularCustomerName || '', triangularCustomerDoc: order.triangularCustomerDoc || '' }); }}>
+                    <button className="inline-flex items-center justify-center w-8 h-8 bg-red-50 border border-red-200 rounded shadow-sm hover:bg-red-100 text-red-600" title="Cancelar" aria-label="Cancelar" disabled={savingBonusItems} onClick={() => { setIsHeaderEditing(false); setHdrCustomerId((order as any)?.clientId != null ? Number((order as any).clientId) : hdrCustomerId); setHdrDraft({ paymentTerms: order.paymentTerms || '', deliveryDate: order.deliveryDate ? new Date(order.deliveryDate).toISOString().slice(0,10) : '', customerName: order.customerName || '', customerDoc: order.customerDoc || '', orderTypeId: (order as any)?.orderTypeId != null ? Number((order as any).orderTypeId) : null, triangularCustomerName: order.triangularCustomerName || '', triangularCustomerDoc: order.triangularCustomerDoc || '' }); }}>
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.41 4.29 19.71 2.88 18.3 9.17 12 2.88 5.71 4.29 4.29 10.59 10.59 16.89 4.29l1.41 1.42Z"/></svg>
                     </button>
                       </>
@@ -1951,7 +2008,47 @@ export default function SalesOrderMaintenancePage() {
               ) : (
                 <div className="text-gray-500">Nenhuma campanha elegível encontrada.</div>
               )}
-              {bonusExceeded && campaignUse && (
+              {linkedBonus && order.campaignUse && (
+                <div className="mt-2 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">Itens bonificados</span>
+                    {savingBonusItems && <span role="status" className="text-xs text-gray-600">Salvando bonificação…</span>}
+                    <button type="button" className="ml-auto rounded border px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-50"
+                      disabled={!canEditBonusItems || !order.bonusPriceTable}
+                      onClick={() => { setBonusEditError(''); setAddingBonusItems(true); }}>
+                      Adicionar itens bonificados
+                    </button>
+                  </div>
+                  {addingBonusItems && isHeaderEditing && canEditOrder && (
+                    <div className="rounded border">
+                      <OrderItemPicker<BonusCatalogItem> bonusOrderId={linkedBonus.id}
+                        onClose={() => setAddingBonusItems(false)}
+                        onSelect={item => void updateBonusItems('/api/sales/orders/items', 'POST', {
+                          orderId: linkedBonus.id, inventoryItemId: item.id, quantity: 1,
+                        })} />
+                    </div>
+                  )}
+                  {bonusEditError && <p role="alert" className="text-xs text-red-700">{bonusEditError}</p>}
+                  <CampaignBonusItems items={bonusItems}
+                    bonusValue={order.campaignUse.availableCents / 100}
+                    discountValue={order.campaignUse.orderDiscountCents / 100}
+                    editable={canEditBonusItems} quantityOnBlur
+                    onQuantityChange={(item, quantity) => {
+                      if (!item.id) return;
+                      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647) {
+                        setBonusEditError('Informe uma quantidade inteira positiva.');
+                        return;
+                      }
+                      void updateBonusItems(`/api/sales/orders/items/${item.id}`, 'PATCH', { quantity });
+                    }}
+                    onRemove={item => {
+                      if (item.id && confirm('Confirma excluir este item bonificado?')) {
+                        void updateBonusItems(`/api/sales/orders/items/${item.id}`, 'DELETE');
+                      }
+                    }} />
+                </div>
+              )}
+              {bonusExceeded && campaignUse && !linkedBonus && (
                 <p role="status" className="mt-2 text-sm text-red-700">
                   Os itens bonificados excedem o bônus disponível em {fmtCurrency((campaignUse.usedCents - campaignUse.availableCents) / 100)}.
                   Ajuste as quantidades no pedido de bonificação antes de enviar a venda ao ERP.

@@ -4,6 +4,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../lib/auth';
 import { includesAnySearchText } from '../../../lib/text-search';
 import { getPrimaryOrderPriceTable } from '../../../lib/order-price-table';
+import { canAccessOrder, shouldRestrictToLinkedClients } from '../../../lib/sales-order-access';
 
 async function hasUserInventoryItemPriceTable(): Promise<boolean> {
   try {
@@ -29,6 +30,7 @@ export async function GET(request: Request) {
     const customerNameParam = url.searchParams.get('customerName');
     const qParam = url.searchParams.get('q');
     const idsParam = url.searchParams.get('ids');
+    const bonusOrderIdParam = url.searchParams.get('bonusOrderId');
     const onlyActive = ['1', 'true', 'yes', 'sim'].includes(String(url.searchParams.get('onlyActive') || '').toLowerCase());
 
     let filterClientId: number | null = null;
@@ -40,7 +42,25 @@ export async function GET(request: Request) {
       .map((s) => Number(String(s).trim()))
       .filter((n) => Number.isFinite(n) && n > 0);
 
-    if (clientIdParam) {
+    let bonusPriceTableId: number | null = null;
+    if (bonusOrderIdParam != null) {
+      const bonusOrderId = Number(bonusOrderIdParam);
+      if (!Number.isSafeInteger(bonusOrderId) || bonusOrderId <= 0) {
+        return NextResponse.json({ error: 'Pedido de bonificação inválido.' }, { status: 400 });
+      }
+      const session = await getServerSession(authOptions);
+      const userId = Number((session?.user as { id?: string } | undefined)?.id);
+      if (!userId) return NextResponse.json({ error: 'Sessão expirada.' }, { status: 401 });
+      const link = await prisma.salesOrderCampaignUse.findUnique({
+        where: { bonusOrderId },
+        select: { bonusPriceTableId: true, order: { select: { clientId: true, customerDoc: true } } },
+      });
+      if (!link?.bonusPriceTableId) return NextResponse.json([], { status: 200 });
+      if (await shouldRestrictToLinkedClients(userId) && !await canAccessOrder(userId, link.order)) {
+        return NextResponse.json({ error: 'Sem acesso a este pedido.' }, { status: 403 });
+      }
+      bonusPriceTableId = link.bonusPriceTableId;
+    } else if (clientIdParam) {
       filterClientId = Number(clientIdParam);
     } else if (customerDocParam) {
       const doc = customerDocParam.replace(/\D/g, '');
@@ -61,9 +81,10 @@ export async function GET(request: Request) {
       }
     }
 
-    if (filterClientId) {
-      if (filterOrderTypeId) {
-        const primaryPriceTableId = await getPrimaryOrderPriceTable(filterClientId, filterOrderTypeId);
+    if (filterClientId || bonusPriceTableId) {
+      if ((filterClientId && filterOrderTypeId) || bonusPriceTableId) {
+        const primaryPriceTableId = bonusPriceTableId ??
+          (filterClientId && filterOrderTypeId ? await getPrimaryOrderPriceTable(filterClientId, filterOrderTypeId) : null);
         if (!primaryPriceTableId) return NextResponse.json([]);
 
         const rows = await prisma.priceTableItem.findMany({
@@ -121,6 +142,7 @@ export async function GET(request: Request) {
         return NextResponse.json(items);
       }
 
+      if (!filterClientId) return NextResponse.json([]);
       const links = await prisma.clientItem.findMany({
         where: {
           clientId: filterClientId,

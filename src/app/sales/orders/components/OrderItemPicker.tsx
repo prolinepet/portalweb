@@ -11,10 +11,11 @@ export type CatalogItem = {
 };
 
 export function OrderItemPicker<Item extends CatalogItem>({
-  clientId, orderTypeId, onSelect, onClose,
+  clientId, orderTypeId, bonusOrderId, onSelect, onClose,
 }: {
-  clientId: number;
+  clientId?: number;
   orderTypeId?: number | null;
+  bonusOrderId?: number;
   onSelect: (item: Item) => void;
   onClose: () => void;
 }) {
@@ -23,8 +24,10 @@ export function OrderItemPicker<Item extends CatalogItem>({
 
   useEffect(() => {
     const controller = new AbortController();
-    const params = new URLSearchParams({ clientId: String(clientId), q: query, onlyActive: '1' });
+    const params = new URLSearchParams({ q: query, onlyActive: '1' });
+    if (clientId != null) params.set('clientId', String(clientId));
     if (orderTypeId) params.set('orderTypeId', String(orderTypeId));
+    if (bonusOrderId) params.set('bonusOrderId', String(bonusOrderId));
     fetch(`/api/items?${params}`, { signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error();
@@ -35,7 +38,7 @@ export function OrderItemPicker<Item extends CatalogItem>({
         if (!controller.signal.aborted) setResult({ query, items: [], error: 'Falha ao buscar itens.' });
       });
     return () => controller.abort();
-  }, [clientId, orderTypeId, query]);
+  }, [clientId, orderTypeId, bonusOrderId, query]);
 
   const current = result?.query === query ? result : null;
   return (

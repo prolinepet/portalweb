@@ -83,7 +83,21 @@ export async function GET(_: Request, props: { params: Promise<{ id: string }> }
         entity: true,
         createdBy: { select: { doc: true } },
         orderType: { select: { codtipoped: true } },
-        campaignUse: { include: { bonusOrder: { select: { id: true, code: true, status: true, erpOrderNumber: true } } } },
+        campaignUse: {
+          include: {
+            bonusOrder: { select: {
+              id: true, code: true, status: true, erpOrderNumber: true,
+              items: {
+                orderBy: { id: 'asc' },
+                select: {
+                  id: true, inventoryItemId: true, name: true, sku: true, unit: true,
+                  quantity: true, unitPrice: true, width: true, length: true, grammage: true,
+                  inventoryItem: { select: { unitWeightKg: true, commercialFamily: { select: { priceBy: true } } } },
+                },
+              },
+            } },
+          },
+        },
         campaignOrigin: { include: { order: { select: { id: true, code: true, status: true, erpOrderNumber: true } } } },
         items: {
           include: {
@@ -114,7 +128,12 @@ export async function GET(_: Request, props: { params: Promise<{ id: string }> }
       history = base.map((h) => ({ ...h, messages: [] }));
     }
 
-    return NextResponse.json({ ...order, statusHistory: history, promotionalCampaign });
+    const bonusPriceTableId = order.campaignUse?.bonusPriceTableId;
+    const bonusPriceTable = bonusPriceTableId ? await prisma.priceTable.findUnique({
+      where: { id: bonusPriceTableId },
+      select: { nrtabpre: true, descricao: true },
+    }) : null;
+    return NextResponse.json({ ...order, statusHistory: history, promotionalCampaign, bonusPriceTable });
   } catch (err: any) {
     return NextResponse.json({ error: String(err?.message || err) }, { status: 500 });
   }

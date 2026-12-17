@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { duplicateOrderItemMessage, hasOrderItem } from '../../../../../lib/sales-order-item-duplicates';
+import { campaignItemValue, moneyCents } from '../../../../../lib/campaign-bonus';
 import { getOrderItemEditorId, lockOrderForItemEdit, OrderItemEditError, recalculateOrderAfterItemEdit } from '../../../../../lib/sales-order-item-edit';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
@@ -55,20 +56,31 @@ export async function POST(request: Request) {
 
     const created = await prisma.$transaction(async tx => {
       const edit = await lockOrderForItemEdit(tx, orderId, userId);
-      if (edit.isBonusOrder) {
-        throw new OrderItemEditError('Ajuste a quantidade ou remova os itens já escolhidos para a bonificação.');
-      }
       if (edit.sale.campaignUse) {
-        const price = payload.inventoryItemId && await tx.priceTableItem.findFirst({
+        const priceTableId = edit.isBonusOrder
+          ? edit.sale.campaignUse.bonusPriceTableId
+          : edit.sale.campaignUse.salePriceTableId;
+        const price = priceTableId && payload.inventoryItemId && await tx.priceTableItem.findFirst({
           where: {
-            priceTableId: edit.sale.campaignUse.salePriceTableId,
+            priceTableId,
             inventoryItemId: payload.inventoryItemId,
             inventoryItem: { active: true },
           },
-          select: { unitPrice: true },
+          select: { unitPrice: true, inventoryItem: { select: {
+            name: true, sku: true, unit: true, width: true, length: true, grammage: true, unitWeightKg: true,
+            commercialFamily: { select: { priceBy: true } },
+          } } },
         });
-        if (!price || price.unitPrice !== payload.unitPrice) {
-          throw new OrderItemEditError('Confira o preço do item na tabela da venda.', 400);
+        if (!price || (!edit.isBonusOrder && price.unitPrice !== payload.unitPrice)) {
+          throw new OrderItemEditError('Confira a disponibilidade e o preço do item na tabela do pedido.', 400);
+        }
+        if (edit.isBonusOrder) {
+          const { name, sku, unit, width, length, grammage } = price.inventoryItem;
+          const row = { name, sku, unit, width, length, grammage, unitPrice: price.unitPrice, discountPct: 0, discountValue: 0 };
+          if (!(moneyCents(campaignItemValue({ ...row, quantity: payload.quantity, inventoryItem: price.inventoryItem })) > 0)) {
+            throw new OrderItemEditError('O item está sem valor válido para bonificação.', 400);
+          }
+          Object.assign(payload, row, { diameter: null, tube: null });
         }
       }
       const existingItems = await tx.salesOrderItem.findMany({
