@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { prisma } from '../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../lib/auth';
-import { campaignOrderNetValue, moneyCents } from '../../../../../lib/campaign-bonus';
-import { formatErpOrderDiscountPct, getBonusErpItems, getCampaignBonusOrderItems } from '../../../../../lib/sales-order-campaign-use';
+import { campaignDiscountCents, campaignOrderNetValue, moneyCents } from '../../../../../lib/campaign-bonus';
+import { formatErpDiscountOrd, formatErpOrderDiscountPct, getBonusErpItems, getCampaignBonusOrderItems } from '../../../../../lib/sales-order-campaign-use';
 import { getPrimaryOrderPriceTable } from '../../../../../lib/order-price-table';
 
 function formatDiscountPct(v: any): string {
@@ -113,10 +113,13 @@ export async function POST(request: Request) {
         if (term?.code) paymentTermsErp = term.code;
       }
     }
-    const orderDiscountCents = body?.campaignDiscountCents ?? 0;
+    let orderDiscountCents = body?.campaignDiscountCents ?? 0;
+    const campaignAvailableCents = body?.campaignAvailableCents;
     const requestedBonusItems = body?.campaignBonusItems;
     if (!Number.isSafeInteger(orderDiscountCents) || orderDiscountCents < 0 || orderDiscountCents > 2147483647 ||
-        (orderDiscountCents > 0 && requestedBonusItems?.length)) {
+        (orderDiscountCents > 0 && requestedBonusItems?.length) ||
+        (campaignAvailableCents != null &&
+          (!Number.isSafeInteger(campaignAvailableCents) || campaignAvailableCents < 0 || campaignAvailableCents > 2147483647))) {
       return NextResponse.json({ error: 'Escolha de campanha inválida para a simulação.' }, { status: 400 });
     }
     let bonusItems: Awaited<ReturnType<typeof getBonusErpItems>> = [];
@@ -132,6 +135,13 @@ export async function POST(request: Request) {
       }
       const bonus = await getCampaignBonusOrderItems(salePriceTableId, requestedBonusItems);
       if ('error' in bonus) return NextResponse.json({ error: bonus.error }, { status: 400 });
+      if (campaignAvailableCents != null) {
+        const bonusItemsCents = moneyCents(bonus.subtotal);
+        if (bonusItemsCents > campaignAvailableCents) {
+          return NextResponse.json({ error: 'Os itens bonificados excedem o bônus disponível.' }, { status: 400 });
+        }
+        orderDiscountCents = campaignDiscountCents(campaignAvailableCents / 100, campaignOrderNetValue(items), bonusItemsCents);
+      }
       bonusItems = await getBonusErpItems(0, salePriceTableId, bonus.items);
     }
 
@@ -236,7 +246,7 @@ export async function POST(request: Request) {
           sku: item.sku || item.inventoryItem?.sku || "",
           quantity: item.quantity,
           discountPct: formatDiscountPct(item.discountPct),
-          discountOrd: formatDiscountPct(item.discountPct),
+          discountOrd: formatErpDiscountOrd(Number(item.discountPct)),
           discountValue: formatDiscountValue(item.discountValue),
           clientOrderNumber: item.clientOrderNumber || "",
           clientOrderItemNumber: item.clientOrderItemNumber || 0,

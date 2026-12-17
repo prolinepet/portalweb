@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { CAMPAIGN_BONUS_ORDER_TYPE, campaignItemValue, moneyCents } from './campaign-bonus';
+import { CAMPAIGN_BONUS_ORDER_TYPE, campaignDiscountCents, campaignItemValue, moneyCents } from './campaign-bonus';
 import { prisma } from './prisma';
 
 export const campaignOrderEditMessage = 'As condições comerciais e os itens ficam vinculados à campanha aplicada.';
@@ -23,13 +23,27 @@ export const campaignErpSelect = {
 type CampaignErpUse = Prisma.SalesOrderCampaignUseGetPayload<{ select: typeof campaignErpSelect }>;
 type BonusErpItem = { orderId: number; sku: string; quantity: number; priceTableCode: string };
 
+export function formatErpDiscountOrd(percentage: number): string {
+  if (!Number.isFinite(percentage) || percentage <= 0) return '0';
+  const rounded = Math.round((percentage + Number.EPSILON * Math.max(1, percentage)) * 1000) / 1000;
+  return rounded.toFixed(3).replace(/\.?0+$/, '');
+}
+
 export function formatErpOrderDiscountPct(discountCents: number, orderBeforeCampaignCents: number): string {
   if (!(discountCents > 0 && orderBeforeCampaignCents > 0) || !Number.isFinite(orderBeforeCampaignCents)) return '0';
-  return Math.min(100, discountCents * 100 / orderBeforeCampaignCents).toFixed(8).replace(/\.?0+$/, '');
+  const thousandthsOfPercent = Math.round(discountCents * 100_000 / orderBeforeCampaignCents);
+  return formatErpDiscountOrd(Math.min(100_000, thousandthsOfPercent) / 1000);
 }
 
 export function hasIntegratedErpOrder(order: { erpOrderNumber: string | null; status: string }): boolean {
   return Boolean(order.erpOrderNumber || /^(INTEGRADO|INTEGRATED|EXPEDIDO|FATURADO)$/i.test(order.status.trim()));
+}
+
+export function getCampaignErpDiscountCents(orderTotal: number, use: CampaignErpUse | null): number {
+  if (!use) return 0;
+  if (use.orderDiscountCents > 0) return use.orderDiscountCents;
+  if (!use.bonusOrder || hasIntegratedErpOrder(use.bonusOrder)) return 0;
+  return campaignDiscountCents(use.availableCents / 100, orderTotal, use.usedCents);
 }
 
 export async function getBonusErpItems(
@@ -62,7 +76,7 @@ export async function getSavedBonusErpItems(orderId: number, use: CampaignErpUse
 export function findCampaignOrderUse(db: Prisma.TransactionClient, orderId: number) {
   return db.salesOrderCampaignUse.findFirst({
     where: { OR: [{ orderId }, { bonusOrderId: orderId }] },
-    select: { orderId: true, bonusOrderId: true },
+    select: { orderId: true, bonusOrderId: true, orderDiscountCents: true },
   });
 }
 

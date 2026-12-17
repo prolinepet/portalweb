@@ -742,7 +742,11 @@ function NewSalesOrderContent() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...order, items, campaignDiscountCents: moneyCents(campaignDiscount),
+          ...order, items,
+          campaignDiscountCents: campaignChoice?.mode === 'DISCOUNT' ? moneyCents(campaignDiscount) : 0,
+          campaignAvailableCents: campaignChoice?.mode === 'ITEMS' && activeCampaign
+            ? moneyCents(activeCampaign.bonusValue)
+            : undefined,
           campaignBonusItems: campaignChoice?.mode === 'ITEMS' && activeCampaign
             ? campaignChoice.items.map(item => ({ inventoryItemId: item.inventoryItem.id, quantity: item.quantity }))
             : [],
@@ -1068,11 +1072,13 @@ function NewSalesOrderContent() {
   const activeCampaign = hasCurrentCampaignPreview ? displayedCampaign : null;
   const displayedCampaignKey = displayedCampaign ? JSON.stringify(displayedCampaign.campaigns.map(entry => entry.campaignCode)) : null;
   const campaignChoice = selectedCampaignChoice?.choice ?? null;
-  const availableCampaignDiscount = displayedCampaign
-    ? campaignDiscountCents(displayedCampaign.bonusValue, globalNetBeforeCampaign) / 100
-    : 0;
-  const campaignDiscount = campaignChoice?.mode === 'DISCOUNT' ? availableCampaignDiscount : 0;
   const campaignItemsCents = moneyCents(campaignChoice?.items.reduce((sum, item) => sum + campaignItemValue(item), 0) ?? 0);
+  const campaignDiscount = displayedCampaign && campaignChoice &&
+    (campaignChoice.mode === 'DISCOUNT' || campaignChoice.items.length > 0)
+    ? campaignDiscountCents(
+      displayedCampaign.bonusValue, globalNetBeforeCampaign, campaignChoice.mode === 'ITEMS' ? campaignItemsCents : 0,
+    ) / 100
+    : 0;
   const globalTotalNoTax = campaignDiscount ? Math.max(0, globalNetBeforeCampaign - campaignDiscount) : globalNetBeforeCampaign;
 
   useEffect(() => {
@@ -1081,7 +1087,7 @@ function NewSalesOrderContent() {
 
   useEffect(() => {
     setTotalWithTax(0);
-  }, [campaignChoice?.mode, promotionalCampaignPayload]);
+  }, [campaignChoice, campaignDiscount, promotionalCampaignPayload]);
 
   useEffect(() => {
     if (!hasCampaignInput) {
@@ -1395,7 +1401,7 @@ function NewSalesOrderContent() {
                 </div>
                 {order.customerId && moneyCents(displayedCampaign.bonusValue) > 0 && (
                   <CampaignBonusOptions key={`${order.customerId}:${order.orderTypeId}:${displayedCampaignKey}`}
-                    bonusValue={displayedCampaign.bonusValue} discountValue={availableCampaignDiscount}
+                    bonusValue={displayedCampaign.bonusValue} discountValue={campaignDiscount}
                     clientId={order.customerId} orderTypeId={selectedOrderType?.id}
                     choice={campaignChoice}
                     onChange={choice => setSelectedCampaignChoice(choice && displayedCampaignKey ? { code: displayedCampaignKey, choice } : null)} />

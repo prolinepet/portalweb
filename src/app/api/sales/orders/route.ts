@@ -964,12 +964,14 @@ export async function POST(request: Request) {
         ? await getCampaignBonusOrderItems(tableId, campaignUse.items)
         : null;
       if (bonus && 'error' in bonus) return NextResponse.json({ error: bonus.error }, { status: 400 });
-      const usedCents = bonus ? moneyCents(bonus.subtotal) : campaignDiscountCents(campaign.bonusValue, total);
+      const bonusItemsCents = bonus ? moneyCents(bonus.subtotal) : 0;
+      const orderDiscountCents = campaignDiscountCents(campaign.bonusValue, total, bonusItemsCents);
+      const usedCents = bonus ? bonusItemsCents : orderDiscountCents;
       if (!usedCents || usedCents > availableCents) {
         return NextResponse.json({ error: 'O valor escolhido deve ser maior que zero e caber no bônus disponível.' }, { status: 400 });
       }
 
-      const discount = bonus ? 0 : usedCents / 100;
+      const discount = orderDiscountCents / 100;
       for (let attempt = 0; attempt < 5; attempt++) {
         try {
           const created = await prisma.$transaction(async tx => {
@@ -998,7 +1000,7 @@ export async function POST(request: Request) {
               data: {
                 orderId: sale.id, requestId: campaignRequestId, salePriceTableId: tableId,
                 bonusOrderId: bonusOrder?.id, bonusPriceTableId: bonus?.priceTableId,
-                availableCents, usedCents, orderDiscountCents: bonus ? 0 : usedCents,
+                availableCents, usedCents, orderDiscountCents,
                 campaignCode: campaign.campaignCode, campaignDescription: campaign.campaignDescription,
               },
             });

@@ -62,8 +62,8 @@ export function moneyCents(value: number): number {
   return Math.round((value + Number.EPSILON * Math.max(1, Math.abs(value))) * 100);
 }
 
-export function campaignDiscountCents(bonusValue: number, netOrderValue: number): number {
+export function campaignDiscountCents(bonusValue: number, netOrderValue: number, bonusItemsCents = 0): number {
   const netCents = netOrderValue * 100;
   const payableCents = Math.floor(netCents + Number.EPSILON * Math.max(1, Math.abs(netCents)));
-  return Math.max(0, Math.min(moneyCents(bonusValue), payableCents));
+  return Math.max(0, Math.min(moneyCents(bonusValue) - bonusItemsCents, payableCents));
 }

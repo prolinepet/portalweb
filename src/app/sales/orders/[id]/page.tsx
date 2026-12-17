@@ -1934,6 +1934,9 @@ export default function SalesOrderMaintenancePage() {
                   ) : order.campaignUse.usedCents > 0
                     ? <div>Desconto aplicado ao pedido {fmtCurrency(order.campaignUse.usedCents / 100)}</div>
                     : <div>O pedido está sem desconto de campanha elegível.</div>}
+                  {order.campaignUse.bonusOrder && order.campaignUse.orderDiscountCents > 0 && (
+                    <div>Saldo aplicado como desconto no pedido {fmtCurrency(order.campaignUse.orderDiscountCents / 100)}</div>
+                  )}
                 </div>
               ) : order.campaignOrigin ? (
                 <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">

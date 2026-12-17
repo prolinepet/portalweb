@@ -4,7 +4,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
 import { isLegacyCampaignDiscount, moneyCents } from '../../../../../../lib/campaign-bonus';
 import {
-  campaignBonusIntegrationMessage, campaignErpSelect, formatErpOrderDiscountPct, getSavedBonusErpItems, hasIntegratedErpOrder,
+  campaignBonusIntegrationMessage, campaignErpSelect, formatErpDiscountOrd, formatErpOrderDiscountPct,
+  getCampaignErpDiscountCents, getSavedBonusErpItems, hasIntegratedErpOrder,
 } from '../../../../../../lib/sales-order-campaign-use';
 
 async function ensureSalesOrderItemSdoPedColumn(): Promise<void> {
@@ -262,7 +263,9 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
         params: {},
       };
       const bonusItems = resource === 'checkPedidoExiste' ? [] : await getSavedBonusErpItems(order.id, order.campaignUse);
-      const orderDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
+      const storedDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
+      const orderDiscountCents = getCampaignErpDiscountCents(order.total, order.campaignUse);
+      const remainingDiscount = (orderDiscountCents - storedDiscountCents) / 100;
       const legacyCampaignDiscount = Boolean(order.campaignUse && isLegacyCampaignDiscount(order.campaignUse));
 
       if (resource === 'checkPedidoExiste') {
@@ -289,7 +292,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
             code: order.code,
             customerDoc: customerDocRaw.replace(/\D/g, ''),
             triangularCustomerDoc: order.triangularCustomerDoc ? order.triangularCustomerDoc.replace(/\D/g, '') : "",
-            discountOrd: formatErpOrderDiscountPct(orderDiscountCents, moneyCents(order.total) + orderDiscountCents),
+            discountOrd: formatErpOrderDiscountPct(orderDiscountCents, moneyCents(order.total) + storedDiscountCents),
             valueDiscountOrd: "0",
             deliveryDate: order.deliveryDate ? order.deliveryDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
             observ: order.notes || "Integração via Portal",
@@ -305,7 +308,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
               sku: item.sku || item.inventoryItem?.sku || "",
               quantity: item.quantity,
               discountPct: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
-              discountOrd: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
+              discountOrd: formatErpDiscountOrd(item.discountPct),
               discountValue: formatDiscountValue((item as any)?.discountValue),
               clientOrderNumber: item.clientOrderNumber || "",
               clientOrderItemNumber: item.clientOrderItemNumber || 0,
@@ -331,12 +334,22 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
         if (order.status === sendingStatus || hasIntegratedErpOrder(order)) {
           return NextResponse.json({ error: 'O pedido já está em integração ou foi enviado ao ERP.' }, { status: 409 });
         }
-        const reserved = await prisma.salesOrder.updateMany({
-          where: { id: order.id, status: order.status, updatedAt: order.updatedAt },
-          data: {
-            status: sendingStatus,
-            ...(!order.entityId && effectiveEntityId ? { entityId: Math.trunc(effectiveEntityId) } : {}),
-          },
+        const reserved = await prisma.$transaction(async tx => {
+          const result = await tx.salesOrder.updateMany({
+            where: { id: order.id, status: order.status, updatedAt: order.updatedAt },
+            data: {
+              status: sendingStatus,
+              ...(!order.entityId && effectiveEntityId ? { entityId: Math.trunc(effectiveEntityId) } : {}),
+              ...(remainingDiscount > 0 && {
+                discountTotal: { increment: remainingDiscount }, total: { decrement: remainingDiscount },
+                totalWithTax: 0, lastTaxSimulation: null,
+              }),
+            },
+          });
+          if (result.count && remainingDiscount > 0) {
+            await tx.salesOrderCampaignUse.update({ where: { orderId: order.id }, data: { orderDiscountCents } });
+          }
+          return result;
         });
         if (!reserved.count) {
           return NextResponse.json({ error: 'O pedido foi atualizado. Confira os itens e envie novamente.' }, { status: 409 });

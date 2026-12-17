@@ -3,7 +3,7 @@ import { prisma } from '../../../../../../lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '../../../../../../lib/auth';
 import { isLegacyCampaignDiscount, moneyCents } from '../../../../../../lib/campaign-bonus';
-import { campaignErpSelect, formatErpOrderDiscountPct, getSavedBonusErpItems } from '../../../../../../lib/sales-order-campaign-use';
+import { campaignErpSelect, formatErpDiscountOrd, formatErpOrderDiscountPct, getCampaignErpDiscountCents, getSavedBonusErpItems } from '../../../../../../lib/sales-order-campaign-use';
 
 function formatDiscountPct(v: any, campaign = false): string {
   const n = Number(v ?? 0);
@@ -212,7 +212,8 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
     }
 
     const bonusItems = await getSavedBonusErpItems(order.id, order.campaignUse, true);
-    const orderDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
+    const storedDiscountCents = order.campaignUse?.orderDiscountCents ?? 0;
+    const orderDiscountCents = getCampaignErpDiscountCents(order.total, order.campaignUse);
     const legacyCampaignDiscount = Boolean(order.campaignUse && isLegacyCampaignDiscount(order.campaignUse));
 
     // Construct Payload
@@ -230,7 +231,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           id: order.id,
           code: order.code,
           customerDoc: customerDocRaw.replace(/\D/g, ''),
-          discountOrd: formatErpOrderDiscountPct(orderDiscountCents, moneyCents(order.total) + orderDiscountCents),
+          discountOrd: formatErpOrderDiscountPct(orderDiscountCents, moneyCents(order.total) + storedDiscountCents),
           valueDiscountOrd: "0",
           deliveryDate: order.deliveryDate ? order.deliveryDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
           observ: order.notes || "Simulação via Portal",
@@ -251,7 +252,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           sku: item.sku || item.inventoryItem?.sku || "",
           quantity: item.quantity,
           discountPct: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
-          discountOrd: formatDiscountPct(item.discountPct, legacyCampaignDiscount),
+          discountOrd: formatErpDiscountOrd(item.discountPct),
           discountValue: formatDiscountValue((item as any)?.discountValue),
           clientOrderNumber: item.clientOrderNumber || "",
           clientOrderItemNumber: item.clientOrderItemNumber || 0,

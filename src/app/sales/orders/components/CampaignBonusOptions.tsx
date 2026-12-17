@@ -152,8 +152,11 @@ export function CampaignBonusOptions({
                 <span role="status" className={exceedsBonus ? 'text-red-700' : undefined}>
                   {exceedsBonus
                     ? `Os itens excedem o bônus em ${currency((itemsValue - available) / 100)}.`
-                    : `Saldo ${currency((available - itemsValue) / 100)}`}
+                    : `Desconto no pedido ${currency(discountValue)}`}
                 </span>
+                {!exceedsBonus && available - itemsValue > moneyCents(discountValue) && (
+                  <span>Saldo restante {currency((available - itemsValue - moneyCents(discountValue)) / 100)}</span>
+                )}
               </div>
             </div>
           )}

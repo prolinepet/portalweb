@@ -300,10 +300,11 @@ export async function DELETE(_: Request, props: { params: Promise<{ id: string }
     }
 
     const deleted = await prisma.$transaction(async tx => {
-      const use = await findCampaignOrderUse(tx, id);
-      const saleId = use?.orderId ?? id;
-      const bonusId = use?.bonusOrderId ?? saleId;
+      const link = await findCampaignOrderUse(tx, id);
+      const saleId = link?.orderId ?? id;
+      const bonusId = link?.bonusOrderId ?? saleId;
       await tx.$queryRaw`SELECT id FROM salesorder WHERE id IN (${saleId}, ${bonusId}) ORDER BY id FOR UPDATE`;
+      const use = link ? await findCampaignOrderUse(tx, id) : null;
       if (use) {
         const sale = await tx.salesOrder.findUnique({ where: { id: saleId }, select: { status: true, erpOrderNumber: true } });
         if (!sale || !canEditCampaignOrder(sale)) return 'O pedido de venda precisa estar em aberto para a exclusão.';
@@ -320,7 +321,11 @@ export async function DELETE(_: Request, props: { params: Promise<{ id: string }
           return 'A bonificação já foi encaminhada e impede a exclusão.';
         }
         await tx.salesOrderCampaignUse.delete({ where: { orderId: use.orderId } });
-        await tx.salesOrder.update({ where: { id: saleId }, data: { totalWithTax: 0, lastTaxSimulation: null } });
+        const removedDiscount = use.orderDiscountCents / 100;
+        await tx.salesOrder.update({
+          where: { id: saleId },
+          data: { discountTotal: { decrement: removedDiscount }, total: { increment: removedDiscount }, totalWithTax: 0, lastTaxSimulation: null },
+        });
       }
       await tx.salesOrderItem.deleteMany({ where: { orderId: id } });
       await tx.salesOrderInvoice.deleteMany({ where: { orderId: id } });

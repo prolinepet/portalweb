@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { getServerSession } from 'next-auth';
 import { authOptions } from './auth';
-import { campaignDiscountCents, campaignItemPriceFactor, canEditCampaignOrder, isLegacyCampaignDiscount, moneyCents } from './campaign-bonus';
+import { campaignDiscountCents, campaignItemPriceFactor, campaignOrderNetValue, canEditCampaignOrder, isLegacyCampaignDiscount, moneyCents } from './campaign-bonus';
 import { getPromotionalCampaignsForOrder } from './promotional-campaigns';
 import { canAccessOrder, shouldRestrictToLinkedClients } from './sales-order-access';
 import { findCampaignOrderUse } from './sales-order-campaign-use';
@@ -100,23 +100,32 @@ export async function recalculateOrderAfterItemEdit(tx: Prisma.TransactionClient
     if (!Number.isSafeInteger(availableCents) || availableCents > 2147483647) {
       throw new OrderItemEditError('O bônus calculado ultrapassa o valor permitido para o pedido.');
     }
-    orderDiscountCents = use.bonusOrder ? 0 : campaignDiscountCents(campaign?.bonusValue ?? 0, itemTotal);
-    const usedCents = use.bonusOrder
+    const bonusItemsCents = use.bonusOrder
       ? moneyCents(isBonusOrder ? itemTotal : use.bonusOrder.total)
-      : orderDiscountCents;
+      : 0;
+    const saleNet = isBonusOrder ? campaignOrderNetValue(saleItems) : itemTotal;
+    const saleDiscountCents = campaignDiscountCents(campaign?.bonusValue ?? 0, saleNet, bonusItemsCents);
+    const usedCents = use.bonusOrder ? bonusItemsCents : saleDiscountCents;
     await tx.salesOrderCampaignUse.update({
       where: { orderId: sale.id },
       data: {
-        availableCents, usedCents, orderDiscountCents,
+        availableCents, usedCents, orderDiscountCents: saleDiscountCents,
         ...(campaign && { campaignCode: campaign.campaignCode, campaignDescription: campaign.campaignDescription }),
       },
     });
     if (isBonusOrder) {
       // Changes to the bonus also invalidate a sale payload being prepared for the ERP.
+      const discountDifference = (saleDiscountCents - use.orderDiscountCents) / 100;
       await tx.salesOrder.update({
         where: { id: sale.id },
-        data: { totalWithTax: 0, lastTaxSimulation: null, updatedAt: saleUpdatedAt },
+        data: {
+          discountTotal: { increment: discountDifference },
+          total: Math.max(0, saleNet - saleDiscountCents / 100),
+          totalWithTax: 0, lastTaxSimulation: null, updatedAt: saleUpdatedAt,
+        },
       });
+    } else {
+      orderDiscountCents = saleDiscountCents;
     }
   }
 
