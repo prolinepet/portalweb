@@ -984,27 +984,15 @@ export async function POST(request: Request) {
               },
               select: { id: true },
             });
-            const bonusOrder = bonus && await tx.salesOrder.create({
-              data: {
-                entityId, clientId, customerName, customerDoc: customerDocNorm, createdById,
-                code: await generateNextSalesOrderCode(tx),
-                orderTypeId: bonus.orderTypeId,
-                deliveryDate: baseOrderCreateData.deliveryDate,
-                subtotal: bonus.subtotal,
-                total: bonus.subtotal,
-                items: { create: bonus.items.map(item => ({ ...item })) },
-              },
-              select: { id: true, code: true },
-            });
             await tx.salesOrderCampaignUse.create({
               data: {
                 orderId: sale.id, requestId: campaignRequestId, salePriceTableId: tableId,
-                bonusOrderId: bonusOrder?.id, bonusPriceTableId: bonus?.priceTableId,
+                bonusItems: bonus?.items, bonusPriceTableId: bonus?.priceTableId,
                 availableCents, usedCents, orderDiscountCents,
                 campaignCode: campaign.campaignCode, campaignDescription: campaign.campaignDescription,
               },
             });
-            return { id: sale.id, bonusOrder };
+            return { id: sale.id };
           });
           return NextResponse.json(created, { status: 201 });
         } catch (error) {

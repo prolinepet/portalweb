@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
-import { canEditCampaignOrder, isLegacyCampaignDiscount } from "../../../../lib/campaign-bonus";
+import { canEditCampaignOrder, isLegacyCampaignDiscount, readStoredBonusItems, type StoredBonusItem } from "../../../../lib/campaign-bonus";
 import type { PromotionalCampaignResult } from "../../../../lib/promotional-campaigns";
 import { duplicateOrderItemMessage, hasOrderItem } from "../../../../lib/sales-order-item-duplicates";
 import { CampaignBonusItems, type BonusCatalogItem, type BonusItem } from "../components/CampaignBonusOptions";
@@ -79,6 +79,7 @@ type SalesOrder = {
     availableCents: number;
     usedCents: number;
     orderDiscountCents: number;
+    bonusItems?: StoredBonusItem[] | null;
     bonusOrder?: {
       id: number; code: string; status: string; erpOrderNumber?: string | null;
       items: (Pick<OrderItem, 'id' | 'name' | 'sku' | 'unit' | 'quantity' | 'unitPrice' | 'width' | 'length' | 'grammage'> & {
@@ -387,12 +388,14 @@ export default function SalesOrderMaintenancePage() {
   const hasCampaignUse = Boolean(order?.campaignUse || order?.campaignOrigin);
   const campaignSale = order?.campaignOrigin?.order;
   const linkedBonus = order?.campaignUse?.bonusOrder;
+  const storedBonus = readStoredBonusItems(order?.campaignUse?.bonusItems);
+  const hasBonusItems = Boolean(linkedBonus || storedBonus);
   const campaignUse = order?.campaignUse ?? order?.campaignOrigin;
-  const bonusExceeded = Boolean((linkedBonus || campaignSale) && campaignUse &&
+  const bonusExceeded = Boolean((hasBonusItems || campaignSale) && campaignUse &&
     campaignUse.usedCents > campaignUse.availableCents);
   const sendsWithSale = Boolean(campaignSale && !campaignSale.erpOrderNumber &&
     !/^(INTEGRADO|INTEGRATED|EXPEDIDO|FATURADO)$/i.test(campaignSale.status.trim()));
-  const canSendToErp = !sendsWithSale && !hasPendingItemChanges && (!linkedBonus || !bonusExceeded) && isEditableStatus(order?.status);
+  const canSendToErp = !sendsWithSale && !hasPendingItemChanges && (!hasBonusItems || !bonusExceeded) && isEditableStatus(order?.status);
   const canEditOrder = hasCampaignUse
     ? Boolean(order && canEditCampaignOrder(order) && (!campaignSale || canEditCampaignOrder(campaignSale)) &&
       (!linkedBonus || canEditCampaignOrder(linkedBonus)) &&
@@ -404,9 +407,16 @@ export default function SalesOrderMaintenancePage() {
   const canEditCommercialHeader = isHeaderEditing && !hasCampaignUse;
   const canEditItems = canEditOrder || (!hasCampaignUse && isHeaderEditing);
   const canAddItems = canEditItems && !campaignSale && !hasPendingItemChanges && !savingBonusItems;
-  const canEditBonusItems = Boolean(linkedBonus && canEditOrder && isHeaderEditing &&
-    !hasPendingItemChanges && !savingBonusItems);
-  const bonusItems: BonusItem[] = (linkedBonus?.items ?? []).map(item => ({
+  const canEditBonusItems = hasBonusItems && canEditOrder && isHeaderEditing &&
+    !hasPendingItemChanges && !savingBonusItems;
+  const bonusItems: BonusItem[] = storedBonus ? storedBonus.map(item => ({
+    ...item,
+    id: item.inventoryItemId,
+    inventoryItem: {
+      id: item.inventoryItemId, name: item.name, sku: item.sku, unit: item.unit,
+      unitWeightKg: item.unitWeightKg, commercialFamily: { priceBy: item.priceBy }, priceTable: order?.bonusPriceTable,
+    },
+  })) : (linkedBonus?.items ?? []).map(item => ({
     ...item,
     inventoryItem: {
       ...item.inventoryItem,
@@ -1294,13 +1304,33 @@ export default function SalesOrderMaintenancePage() {
         const result = await response.json().catch(() => null);
         throw new Error(result?.error || 'Falha ao alterar os itens bonificados.');
       }
-      if (method === 'POST') setAddingBonusItems(false);
       await refreshOrder();
+      return true;
     } catch (error) {
       setBonusEditError(error instanceof Error ? error.message : 'Falha ao alterar os itens bonificados.');
     } finally {
       savingBonusRef.current = false;
       setSavingBonusItems(false);
+    }
+  };
+
+  const changeSavedBonusItem = async (operation: 'add' | 'set' | 'remove', id: number, quantity?: number) => {
+    if (!order) return;
+    if (storedBonus) {
+      const saved = await updateBonusItems(`/api/sales/orders/${order.id}/campaign-bonus`, 'PATCH', {
+        operation, inventoryItemId: id, quantity,
+      });
+      if (saved && operation === 'add') setAddingBonusItems(false);
+    } else if (linkedBonus) {
+      if (operation === 'add') {
+        const saved = await updateBonusItems('/api/sales/orders/items', 'POST', {
+          orderId: linkedBonus.id, inventoryItemId: id, quantity,
+        });
+        if (saved) setAddingBonusItems(false);
+      } else {
+        await updateBonusItems(`/api/sales/orders/items/${id}`, operation === 'remove' ? 'DELETE' : 'PATCH',
+          operation === 'set' ? { quantity } : undefined);
+      }
     }
   };
 
@@ -1983,15 +2013,15 @@ export default function SalesOrderMaintenancePage() {
               {order.campaignUse ? (
                 <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
                   <div>Campanha: {order.campaignUse.campaignDescription} · Bônus disponível {fmtCurrency(order.campaignUse.availableCents / 100)}</div>
-                  {order.campaignUse.bonusOrder ? (
+                  {hasBonusItems ? (
                     <div>
-                      {fmtCurrency(order.campaignUse.usedCents / 100)} utilizados no pedido de bonificação{' '}
-                      <a className="underline" href={`/sales/orders/${order.campaignUse.bonusOrder.id}`}>{order.campaignUse.bonusOrder.code}</a>
+                      {fmtCurrency(order.campaignUse.usedCents / 100)} utilizados em itens bonificados
+                      {linkedBonus && <> · <a className="underline" href={`/sales/orders/${linkedBonus.id}`}>{linkedBonus.code}</a></>}
                     </div>
                   ) : order.campaignUse.usedCents > 0
                     ? <div>Desconto aplicado ao pedido {fmtCurrency(order.campaignUse.usedCents / 100)}</div>
                     : <div>O pedido está sem desconto de campanha elegível.</div>}
-                  {order.campaignUse.bonusOrder && order.campaignUse.orderDiscountCents > 0 && (
+                  {hasBonusItems && order.campaignUse.orderDiscountCents > 0 && (
                     <div>Saldo aplicado como desconto no pedido {fmtCurrency(order.campaignUse.orderDiscountCents / 100)}</div>
                   )}
                 </div>
@@ -2008,7 +2038,7 @@ export default function SalesOrderMaintenancePage() {
               ) : (
                 <div className="text-gray-500">Nenhuma campanha elegível encontrada.</div>
               )}
-              {linkedBonus && order.campaignUse && (
+              {hasBonusItems && order.campaignUse && (
                 <div className="mt-2 space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">Itens bonificados</span>
@@ -2021,11 +2051,10 @@ export default function SalesOrderMaintenancePage() {
                   </div>
                   {addingBonusItems && isHeaderEditing && canEditOrder && (
                     <div className="rounded border">
-                      <OrderItemPicker<BonusCatalogItem> bonusOrderId={linkedBonus.id}
+                      <OrderItemPicker<BonusCatalogItem> bonusOrderId={linkedBonus?.id}
+                        campaignOrderId={storedBonus ? order.id : undefined}
                         onClose={() => setAddingBonusItems(false)}
-                        onSelect={item => void updateBonusItems('/api/sales/orders/items', 'POST', {
-                          orderId: linkedBonus.id, inventoryItemId: item.id, quantity: 1,
-                        })} />
+                        onSelect={item => void changeSavedBonusItem('add', item.id, 1)} />
                     </div>
                   )}
                   {bonusEditError && <p role="alert" className="text-xs text-red-700">{bonusEditError}</p>}
@@ -2039,16 +2068,16 @@ export default function SalesOrderMaintenancePage() {
                         setBonusEditError('Informe uma quantidade inteira positiva.');
                         return;
                       }
-                      void updateBonusItems(`/api/sales/orders/items/${item.id}`, 'PATCH', { quantity });
+                      void changeSavedBonusItem('set', item.id, quantity);
                     }}
                     onRemove={item => {
                       if (item.id && confirm('Confirma excluir este item bonificado?')) {
-                        void updateBonusItems(`/api/sales/orders/items/${item.id}`, 'DELETE');
+                        void changeSavedBonusItem('remove', item.id);
                       }
                     }} />
                 </div>
               )}
-              {bonusExceeded && campaignUse && !linkedBonus && (
+              {bonusExceeded && campaignUse && !hasBonusItems && (
                 <p role="status" className="mt-2 text-sm text-red-700">
                   Os itens bonificados excedem o bônus disponível em {fmtCurrency((campaignUse.usedCents - campaignUse.availableCents) / 100)}.
                   Ajuste as quantidades no pedido de bonificação antes de enviar a venda ao ERP.

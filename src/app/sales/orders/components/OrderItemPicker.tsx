@@ -11,11 +11,12 @@ export type CatalogItem = {
 };
 
 export function OrderItemPicker<Item extends CatalogItem>({
-  clientId, orderTypeId, bonusOrderId, onSelect, onClose,
+  clientId, orderTypeId, bonusOrderId, campaignOrderId, onSelect, onClose,
 }: {
   clientId?: number;
   orderTypeId?: number | null;
   bonusOrderId?: number;
+  campaignOrderId?: number;
   onSelect: (item: Item) => void;
   onClose: () => void;
 }) {
@@ -28,6 +29,7 @@ export function OrderItemPicker<Item extends CatalogItem>({
     if (clientId != null) params.set('clientId', String(clientId));
     if (orderTypeId) params.set('orderTypeId', String(orderTypeId));
     if (bonusOrderId) params.set('bonusOrderId', String(bonusOrderId));
+    if (campaignOrderId) params.set('campaignOrderId', String(campaignOrderId));
     fetch(`/api/items?${params}`, { signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error();
@@ -38,7 +40,7 @@ export function OrderItemPicker<Item extends CatalogItem>({
         if (!controller.signal.aborted) setResult({ query, items: [], error: 'Falha ao buscar itens.' });
       });
     return () => controller.abort();
-  }, [clientId, orderTypeId, bonusOrderId, query]);
+  }, [clientId, orderTypeId, bonusOrderId, campaignOrderId, query]);
 
   const current = result?.query === query ? result : null;
   return (

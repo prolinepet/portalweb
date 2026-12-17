@@ -31,6 +31,7 @@ export async function GET(request: Request) {
     const qParam = url.searchParams.get('q');
     const idsParam = url.searchParams.get('ids');
     const bonusOrderIdParam = url.searchParams.get('bonusOrderId');
+    const campaignOrderIdParam = url.searchParams.get('campaignOrderId');
     const onlyActive = ['1', 'true', 'yes', 'sim'].includes(String(url.searchParams.get('onlyActive') || '').toLowerCase());
 
     let filterClientId: number | null = null;
@@ -43,19 +44,21 @@ export async function GET(request: Request) {
       .filter((n) => Number.isFinite(n) && n > 0);
 
     let bonusPriceTableId: number | null = null;
-    if (bonusOrderIdParam != null) {
-      const bonusOrderId = Number(bonusOrderIdParam);
-      if (!Number.isSafeInteger(bonusOrderId) || bonusOrderId <= 0) {
+    if (bonusOrderIdParam != null || campaignOrderIdParam != null) {
+      const orderId = Number(campaignOrderIdParam ?? bonusOrderIdParam);
+      if (!Number.isSafeInteger(orderId) || orderId <= 0) {
         return NextResponse.json({ error: 'Pedido de bonificação inválido.' }, { status: 400 });
       }
       const session = await getServerSession(authOptions);
       const userId = Number((session?.user as { id?: string } | undefined)?.id);
       if (!userId) return NextResponse.json({ error: 'Sessão expirada.' }, { status: 401 });
       const link = await prisma.salesOrderCampaignUse.findUnique({
-        where: { bonusOrderId },
-        select: { bonusPriceTableId: true, order: { select: { clientId: true, customerDoc: true } } },
+        where: campaignOrderIdParam != null ? { orderId } : { bonusOrderId: orderId },
+        select: { bonusItems: true, bonusPriceTableId: true, order: { select: { clientId: true, customerDoc: true } } },
       });
-      if (!link?.bonusPriceTableId) return NextResponse.json([], { status: 200 });
+      if (!link?.bonusPriceTableId || (campaignOrderIdParam != null && !Array.isArray(link.bonusItems))) {
+        return NextResponse.json([]);
+      }
       if (await shouldRestrictToLinkedClients(userId) && !await canAccessOrder(userId, link.order)) {
         return NextResponse.json({ error: 'Sem acesso a este pedido.' }, { status: 403 });
       }

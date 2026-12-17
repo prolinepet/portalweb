@@ -1,11 +1,28 @@
-export const CAMPAIGN_BONUS_ORDER_TYPE = 2;
-
 export type CampaignBonusRequest = {
   campaignCodes: string[];
   availableCents: number;
   mode: 'DISCOUNT' | 'ITEMS';
   items?: { inventoryItemId: number; quantity: number }[];
 };
+
+export type StoredBonusItem = {
+  inventoryItemId: number;
+  name: string;
+  sku: string | null;
+  unit: string | null;
+  width: number | null;
+  length: number | null;
+  grammage: number | null;
+  unitWeightKg: number | null;
+  priceBy: string | null;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+};
+
+export function readStoredBonusItems(value: unknown): StoredBonusItem[] | null {
+  return Array.isArray(value) ? value as StoredBonusItem[] : null;
+}
 
 type PricedItem = {
   quantity: number;
@@ -40,9 +57,9 @@ export function canEditCampaignOrder(order: { status?: string; erpOrderNumber?: 
 }
 
 export function isLegacyCampaignDiscount(use: {
-  bonusOrderId?: number | null; orderDiscountCents: number; usedCents: number;
+  bonusOrderId?: number | null; bonusItems?: unknown; orderDiscountCents: number; usedCents: number;
 }): boolean {
-  return !use.bonusOrderId && !use.orderDiscountCents && use.usedCents > 0;
+  return !use.bonusOrderId && !Array.isArray(use.bonusItems) && !use.orderDiscountCents && use.usedCents > 0;
 }
 
 export function campaignItemValue(item: PricedItem): number {

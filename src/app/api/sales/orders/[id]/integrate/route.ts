@@ -113,9 +113,10 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
           (!hasIntegratedErpOrder(order.campaignOrigin.order) || hasIntegratedErpOrder(order))) {
         return NextResponse.json({ error: campaignBonusIntegrationMessage }, { status: 409 });
       }
-      if (resource !== 'checkPedidoExiste' && order.campaignUse?.bonusOrderId &&
+      if (resource !== 'checkPedidoExiste' && order.campaignUse &&
           order.campaignUse.usedCents > order.campaignUse.availableCents &&
-          order.campaignUse.bonusOrder && !hasIntegratedErpOrder(order.campaignUse.bonusOrder)) {
+          (Array.isArray(order.campaignUse.bonusItems) ||
+            (order.campaignUse.bonusOrder && !hasIntegratedErpOrder(order.campaignUse.bonusOrder)))) {
         return NextResponse.json({ error: 'Os itens bonificados excedem o bônus disponível. Ajuste a bonificação antes de enviar.' }, { status: 409 });
       }
       const hasCampaign = Boolean(order.campaignUse || order.campaignOrigin);

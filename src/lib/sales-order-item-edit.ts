@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { getServerSession } from 'next-auth';
 import { authOptions } from './auth';
-import { campaignDiscountCents, campaignItemPriceFactor, campaignOrderNetValue, canEditCampaignOrder, isLegacyCampaignDiscount, moneyCents } from './campaign-bonus';
+import { campaignDiscountCents, campaignItemPriceFactor, campaignOrderNetValue, canEditCampaignOrder, isLegacyCampaignDiscount, moneyCents, readStoredBonusItems, type StoredBonusItem } from './campaign-bonus';
 import { getPromotionalCampaignsForOrder } from './promotional-campaigns';
 import { canAccessOrder, shouldRestrictToLinkedClients } from './sales-order-access';
 import { findCampaignOrderUse } from './sales-order-campaign-use';
@@ -55,7 +55,11 @@ export async function lockOrderForItemEdit(tx: Prisma.TransactionClient, orderId
 
 type EditContext = Awaited<ReturnType<typeof lockOrderForItemEdit>>;
 
-export async function recalculateOrderAfterItemEdit(tx: Prisma.TransactionClient, context: EditContext) {
+export async function recalculateOrderAfterItemEdit(
+  tx: Prisma.TransactionClient,
+  context: EditContext,
+  updatedBonusItems?: StoredBonusItem[],
+) {
   const { orderId, sale, isBonusOrder } = context;
   const use = sale.campaignUse;
   const loadItems = (id: number) => tx.salesOrderItem.findMany({
@@ -100,16 +104,20 @@ export async function recalculateOrderAfterItemEdit(tx: Prisma.TransactionClient
     if (!Number.isSafeInteger(availableCents) || availableCents > 2147483647) {
       throw new OrderItemEditError('O bônus calculado ultrapassa o valor permitido para o pedido.');
     }
-    const bonusItemsCents = use.bonusOrder
-      ? moneyCents(isBonusOrder ? itemTotal : use.bonusOrder.total)
-      : 0;
+    const storedBonus = updatedBonusItems ?? readStoredBonusItems(use.bonusItems);
+    const bonusItemsCents = storedBonus
+      ? moneyCents(storedBonus.reduce((sum, item) => sum + item.lineTotal, 0))
+      : use.bonusOrder ? moneyCents(isBonusOrder ? itemTotal : use.bonusOrder.total) : 0;
+    if (!Number.isSafeInteger(bonusItemsCents) || bonusItemsCents > 2147483647) {
+      throw new OrderItemEditError('O total dos itens bonificados ultrapassa o valor permitido.');
+    }
     const saleNet = isBonusOrder ? campaignOrderNetValue(saleItems) : itemTotal;
     const saleDiscountCents = campaignDiscountCents(campaign?.bonusValue ?? 0, saleNet, bonusItemsCents);
-    const usedCents = use.bonusOrder ? bonusItemsCents : saleDiscountCents;
+    const usedCents = use.bonusOrder || storedBonus ? bonusItemsCents : saleDiscountCents;
     await tx.salesOrderCampaignUse.update({
       where: { orderId: sale.id },
       data: {
-        availableCents, usedCents, orderDiscountCents: saleDiscountCents,
+        availableCents, usedCents, orderDiscountCents: saleDiscountCents, bonusItems: updatedBonusItems,
         ...(campaign && { campaignCode: campaign.campaignCode, campaignDescription: campaign.campaignDescription }),
       },
     });
